@@ -19,6 +19,7 @@ import inspect
 import math
 import os
 import textwrap
+import threading
 import typing
 import zipfile  # pylint: disable=unused-import
 
@@ -185,6 +186,11 @@ class SpecsTest(absltest.TestCase):
   def test_kwarg(self):
     # Create a spec.
     spec = mujoco.MjSpec()
+
+    # Option.
+    self.assertEqual(spec.option.fricmix, mujoco.mjtFricMix.mjFRICMIX_MAX)
+    spec.option.fricmix = mujoco.mjtFricMix.mjFRICMIX_MIN
+    self.assertEqual(spec.option.fricmix, mujoco.mjtFricMix.mjFRICMIX_MIN)
 
     # Add material.
     material = spec.add_material(texrepeat=[1, 2], emission=-1)
@@ -1077,37 +1083,36 @@ class SpecsTest(absltest.TestCase):
 
   def test_plugin(self):
     spec = mujoco.MjSpec()
-    spec.activate_plugin('mujoco.elasticity.cable')
+    spec.activate_plugin('mujoco.pid')
     plugin = spec.add_plugin(
         name='instance_name',
-        plugin_name='mujoco.elasticity.cable',
+        plugin_name='mujoco.pid',
         active=True,
         info='info'
     )
-    plugin.config = {'twist': '10', 'bend': '1'}
-    self.assertEqual(plugin.config, {'twist': '10', 'bend': '1'})
+    plugin.config = {'kp': '10', 'kd': '1'}
+    self.assertEqual(plugin.config, {'kp': '10', 'kd': '1'})
 
     body = spec.worldbody.add_body()
-    body.plugin = plugin
-    body.plugin.name = 'instance_name'
-    body.plugin.active = True
-
-    geom = body.add_geom()
-    geom.type = mujoco.mjtGeom.mjGEOM_BOX
-    geom.size[0] = 1
-    geom.size[1] = 1
-    geom.size[2] = 1
+    body.add_joint(name='j', type=mujoco.mjtJoint.mjJNT_SLIDE)
+    body.add_geom(size=[1, 1, 1])
+    actuator = spec.add_actuator(
+        target='j', trntype=mujoco.mjtTrn.mjTRN_JOINT
+    )
+    actuator.plugin = plugin
+    actuator.plugin.name = 'instance_name'
+    actuator.plugin.active = True
 
     model = spec.compile()
     self.assertIsNotNone(model)
     self.assertEqual(model.nplugin, 1)
-    self.assertEqual(model.npluginattr, 7)
-    self.assertEqual(model.body_plugin[1], 0)
+    self.assertEqual(model.npluginattr, 8)
+    self.assertEqual(model.actuator_plugin[0], 0)
     attributes = (''.join([chr(i) for i in model.plugin_attr]).split(chr(0)))
-    self.assertEqual(attributes[:2], ['10', '1'])
+    self.assertEqual(attributes[:3], ['10', '', '1'])
 
     copy = spec.copy()  # before assigning the new config
-    wrong_config = {'wrong': '10', 'bend': '1'}
+    wrong_config = {'wrong': '10', 'kd': '1'}
     for s in [spec, copy]:
       s.plugins[0].config = wrong_config
       with self.assertRaisesRegex(
@@ -1226,16 +1231,16 @@ class SpecsTest(absltest.TestCase):
     body.name = 'test_body'
 
     plugin = spec.add_plugin(
-        name='test_instance', plugin_name='mujoco.elasticity.cable', active=True
+        name='test_instance', plugin_name='mujoco.sdf.torus', active=True
     )
-    plugin.config = {'twist': '1e2', 'bend': '4e1'}
+    plugin.config = {'radius1': '1', 'radius2': '0.2'}
 
     # Assignment should copy active flag and names
     body.plugin = plugin
 
     self.assertTrue(body.plugin.active)
     self.assertEqual(body.plugin.name, 'test_instance')
-    self.assertEqual(body.plugin.plugin_name, 'mujoco.elasticity.cable')
+    self.assertEqual(body.plugin.plugin_name, 'mujoco.sdf.torus')
 
   def test_access_option_stat_visual(self):
     spec = mujoco.MjSpec.from_string("""
@@ -1863,6 +1868,45 @@ class SpecsTest(absltest.TestCase):
     with self.assertRaisesRegex(ValueError, 'Frame not found.'):
       parent.attach(child4, frame='invalid_frame', prefix='child3-')
 
+  def test_attach_asset_conflict_exception_safety(self):
+    parent = mujoco.MjSpec()
+    parent.worldbody.add_body(name='parent_body').add_geom(size=[0.2, 0, 0])
+    frame = parent.worldbody.add_frame(name='mount', pos=[1, 0, 0])
+    site = parent.worldbody.add_site(name='mount_site', pos=[0, 1, 0])
+    parent.assets = {'child_shared_s.obj': b'parent'}
+    parent.override_assets = False
+
+    model_before = parent.compile()
+    xml_before = parent.to_xml()
+    bodies_before = [b.name for b in parent.bodies]
+
+    child = mujoco.MjSpec()
+    child.assets = {
+        'unique.obj': b'child_unique',
+        'shared.obj': b'child_shared',
+    }
+    child.worldbody.add_body(name='part').add_geom(size=[0.1, 0, 0])
+
+    with self.assertRaisesRegex(
+        ValueError, r'Asset shared\.obj already exists in parent spec\.'
+    ):
+      parent.attach(child, prefix='child_', suffix='_s', frame=frame)
+
+    with self.assertRaisesRegex(
+        ValueError, r'Asset shared\.obj already exists in parent spec\.'
+    ):
+      parent.attach(child, prefix='child_', suffix='_s', site=site)
+
+    self.assertEqual([b.name for b in parent.bodies], bodies_before)
+    self.assertEqual(dict(parent.assets), {'child_shared_s.obj': b'parent'})
+    self.assertIsNone(child.parent)
+    self.assertEqual(parent.to_xml(), xml_before)
+
+    model_after = parent.compile()
+    self.assertEqual(model_after.nbody, model_before.nbody)
+    self.assertEqual(model_after.ngeom, model_before.ngeom)
+    np.testing.assert_array_equal(model_after.body_pos, model_before.body_pos)
+
   def test_delete_from_attached_spec_error(self):
     parent = mujoco.MjSpec()
     child = mujoco.MjSpec()
@@ -2237,6 +2281,45 @@ class SpecsTest(absltest.TestCase):
 
     self.assertEqual(model.geom_matid[0], 1)
 
+  def test_tendon_spool(self):
+    spec = mujoco.MjSpec()
+    drum = spec.worldbody.add_body(name='drum')
+    drum.add_joint(name='drum', axis=[0, 1, 0])
+    drum.add_geom(
+        name='drum',
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        size=[0.04, 0.03, 0],
+        zaxis=[0, 1, 0],
+    )
+    drum.add_site(name='anchor', pos=[0, 0, 0.04])
+    spec.worldbody.add_site(name='end', pos=[0.3, 0, 0.1])
+    tendon = spec.add_tendon()
+    tendon.wrap_site('anchor')
+    wrap = tendon.wrap_geom('drum', '')
+    tendon.wrap_site('end')
+
+    # Without turns the cylinder is an obstacle.
+    self.assertTrue(np.isnan(wrap.turns))
+    model = spec.compile()
+    self.assertEqual(model.wrap_type[1], mujoco.mjtWrap.mjWRAP_CYLINDER)
+
+    # With turns it is a spool: positive rotation winds positive turns on.
+    wrap.turns = 3
+    model = spec.compile()
+    self.assertEqual(model.wrap_type[1], mujoco.mjtWrap.mjWRAP_SPOOL)
+    self.assertEqual(wrap.type, mujoco.mjtWrap.mjWRAP_SPOOL)
+    self.assertEqual(wrap.target, spec.geom('drum'))
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    length = data.ten_length[0]
+    self.assertGreater(length, 2.5 * 2 * np.pi * 0.04)
+    data.qpos[0] = 1
+    mujoco.mj_forward(model, data)
+    self.assertAlmostEqual(data.ten_length[0], length + 0.04)
+
+    xml = spec.to_xml()
+    self.assertIn('<geom geom="drum" turns="3"/>', xml)
+
   def test_tendon_path(self):
     spec = mujoco.MjSpec()
 
@@ -2550,8 +2633,8 @@ class SpecsTest(absltest.TestCase):
     self.assertIsNotNone(model)
     self.assertGreater(model.nflex, 0)
 
-    # Verify elastic2d is forwarded to Make() and produces shell-mode
-    # strain constraints (equality=3 + elastic2d=2 triggers shell path).
+    # Verify elastic2d is forwarded to Make() and produces a shell cage
+    # (elastic2d=3 triggers shell path; equality=3 is rejected on shells).
     spec2 = mujoco.MjSpec()
     body2 = spec2.worldbody.add_body(name='shell_body')
     flex2 = body2.make_flex(
@@ -2563,8 +2646,8 @@ class SpecsTest(absltest.TestCase):
         dof='trilinear',
         cellcount=[2, 2, 1],
         mass=0.5,
-        equality=3,  # strain
-        elastic2d=1,  # bend
+        equality=0,
+        elastic2d=3,  # both
     )
     flex2.young = 1e3
     flex2.thickness = 0.01
@@ -2572,8 +2655,26 @@ class SpecsTest(absltest.TestCase):
     self.assertIsNotNone(flex2)
     model2 = spec2.compile()
     self.assertIsNotNone(model2)
-    # Shell mode creates face-based constraints; verify they exist.
-    self.assertGreater(model2.neq, 0)
+    self.assertLess(model2.flex_interp[0], 0)
+    self.assertGreater(model2.nflexcagevert, 0)
+
+    spec3 = mujoco.MjSpec()
+    body3 = spec3.worldbody.add_body(name='bad_shell_body')
+    with self.assertRaisesRegex(
+        ValueError, "equality='strain' is not supported for interpolated shells"
+    ):
+      body3.make_flex(
+          name='bad_shell_flex',
+          type='grid',
+          dim=3,
+          count=[3, 3, 3],
+          spacing=[0.1, 0.1, 0.1],
+          dof='trilinear',
+          cellcount=[2, 2, 1],
+          mass=0.5,
+          equality=3,  # strain
+          elastic2d=1,  # bend
+      )
 
   def test_make_flex_defaults(self):
     # Create a spec with minimal flexcomp args (defaults).
@@ -2601,6 +2702,28 @@ class SpecsTest(absltest.TestCase):
     self.assertIsNotNone(flex)
     model = spec.compile()
     self.assertIsNotNone(model)
+
+  def test_make_flex_2d_orthotropic_shear(self):
+    spec = mujoco.MjSpec()
+    body = spec.worldbody.add_body(name='cloth_body')
+    flex = body.make_flex(
+        name='cloth',
+        type='grid',
+        dim=2,
+        count=[3, 3, 1],
+        spacing=[0.1, 0.1, 0.1],
+        radius=0.005,
+        mass=0.1,
+        elastic2d=3,
+    )
+    flex.young = 1e5
+    flex.poisson = 0.3
+    flex.shear = 5e3
+    flex.thickness = 0.002
+    flex.selfcollide = mujoco.mjtFlexSelf.mjFLEXSELF_NONE
+    model = spec.compile()
+    self.assertIsNotNone(model)
+    self.assertGreater(model.nflextexcoord, 0)
 
   def test_make_flex_mesh(self):
     # Create a spec with flexcomp consuming a mesh asset.
@@ -2631,6 +2754,163 @@ class SpecsTest(absltest.TestCase):
       body.make_flex(name='typo', mesh='tset_mesh')
     with self.assertRaisesRegex(ValueError, "both 'file' and 'mesh'"):
       body.make_flex(name='both', mesh='test_mesh', file='test_mesh.obj')
+
+  def test_flex_defaults(self):
+    spec = mujoco.MjSpec()
+    spec.option.integrator = mujoco.mjtIntegrator.mjINT_DISCRETE
+    main = spec.default
+    main.flex.ipc = 1
+    main.flex.radius = 0.008
+    main.flex.friction = [0.7, 0.005, 0.0001]
+    main.flex.flatskin = 1
+    main.flex.elastic2d = 3
+    main.flex.young = 5e3
+    main.flex.thickness = 0.002
+
+    efc = spec.add_default('efc_flex', main)
+    efc.flex.ipc = 0
+    efc.flex.radius = 0.012
+    efc.flex.flatskin = 0
+    efc.joint.armature = 0.25
+
+    ipc_other = spec.add_default('ipc_other', main)
+    ipc_other.joint.armature = 99.0
+
+    # Bodies for raw add_flex triangles.
+    def add_tri_bodies(prefix, x_off):
+      names = []
+      for i, (dx, dy) in enumerate([(0, 0), (0.05, 0), (0, 0.05)]):
+        b = spec.worldbody.add_body(
+            name=f'{prefix}_{i}',
+            pos=[x_off + dx, dy, 0.1],
+            ipos=[0, 0, 0],
+            mass=0.01,
+            inertia=[1e-5, 1e-5, 1e-5],
+            explicitinertial=True,
+        )
+        b.add_joint(type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0, 0, 1])
+        names.append(b.name)
+      return names
+
+    b_main = add_tri_bodies('vm', 0.0)
+    b_pos = add_tri_bodies('vp', 0.2)
+    b_kw = add_tri_bodies('vk', 0.4)
+
+    # spec.add_flex inherits main, positional default, and kwarg default.
+    fl_main = spec.add_flex(name='fl_main', vertbody=b_main, elem=[0, 1, 2])
+    self.assertEqual(fl_main.classname.name, 'main')
+    self.assertEqual(fl_main.ipc, 1)
+    self.assertAlmostEqual(fl_main.radius, 0.008)
+    self.assertEqual(fl_main.flatskin, 1)
+
+    fl_pos = spec.add_flex(efc, name='fl_pos', vertbody=b_pos, elem=[0, 1, 2])
+    self.assertEqual(fl_pos.classname.name, 'efc_flex')
+    self.assertEqual(fl_pos.ipc, 0)
+    self.assertAlmostEqual(fl_pos.radius, 0.012)
+    self.assertAlmostEqual(fl_pos.friction[0], 0.7)
+    self.assertEqual(fl_pos.flatskin, 0)
+
+    fl_kw = spec.add_flex(
+        default=efc,
+        name='fl_kw',
+        vertbody=b_kw,
+        elem=[0, 1, 2],
+        radius=0.02,
+    )
+    self.assertEqual(fl_kw.classname.name, 'efc_flex')
+    self.assertEqual(fl_kw.ipc, 0)
+    self.assertAlmostEqual(fl_kw.radius, 0.02)
+
+    # body.make_flex inherits main, body's default, and explicit default=.
+    fc_main = spec.worldbody.make_flex(
+        name='fc_main',
+        type='grid',
+        dim=2,
+        count=[2, 2, 1],
+        spacing=[0.05, 0.05, 0.05],
+        pos=[0.0, 0.3, 0.1],
+        mass=0.1,
+    )
+    self.assertEqual(fc_main.classname.name, 'main')
+    self.assertEqual(fc_main.ipc, 1)
+    self.assertAlmostEqual(fc_main.radius, 0.008)
+    self.assertEqual(fc_main.flatskin, 1)
+    self.assertEqual(fc_main.elastic2d, 3)
+
+    holder = spec.worldbody.add_body(
+        name='holder', default=efc, pos=[0.2, 0.3, 0.1]
+    )
+    fc_body = holder.make_flex(
+        name='fc_body',
+        type='grid',
+        dim=2,
+        count=[2, 2, 1],
+        spacing=[0.05, 0.05, 0.05],
+        mass=0.1,
+    )
+    self.assertEqual(fc_body.classname.name, 'efc_flex')
+    self.assertEqual(fc_body.ipc, 0)
+    self.assertAlmostEqual(fc_body.radius, 0.012)
+    self.assertEqual(fc_body.flatskin, 0)
+
+    # Explicit default= on make_flex overrides flex properties without mutating
+    # body.classname or leaking default_'s joint defaults onto child bodies.
+    fc_explicit = holder.make_flex(
+        name='fc_explicit',
+        type='grid',
+        dim=2,
+        count=[2, 2, 1],
+        spacing=[0.05, 0.05, 0.05],
+        pos=[0.2, 0.0, 0.0],
+        radius=0.003,
+        flatskin=0,
+        mass=0.1,
+        default=ipc_other,
+    )
+    self.assertEqual(holder.classname.name, 'efc_flex')
+    self.assertEqual(fc_explicit.classname.name, 'ipc_other')
+    self.assertEqual(fc_explicit.ipc, 1)
+    self.assertAlmostEqual(fc_explicit.radius, 0.003)
+    self.assertEqual(fc_explicit.flatskin, 0)
+    child_body = spec.body('fc_explicit_0')
+    self.assertEqual(child_body.classname.name, 'efc_flex')
+    self.assertAlmostEqual(child_body.joints[0].armature, 0.25)
+
+    # Cross-spec default is rejected.
+    other = mujoco.MjSpec()
+    other_def = other.add_default('other', other.default)
+    with self.assertRaisesRegex(ValueError, 'does not belong to this spec'):
+      spec.add_flex(default=other_def)
+    with self.assertRaisesRegex(ValueError, 'does not belong to this spec'):
+      holder.make_flex(name='bad_def', default=other_def)
+    with self.assertRaisesRegex(ValueError, 'does not belong to this spec'):
+      fl_main.classname = other_def
+
+    # classname setter updates class for XML output and round-trips cleanly.
+    fl_main.classname = efc
+    self.assertEqual(fl_main.classname.name, 'efc_flex')
+    fl_main.classname = main
+
+    model = spec.compile()
+    flex_id = lambda name: mujoco.mj_name2id(
+        model, mujoco.mjtObj.mjOBJ_FLEX, name
+    )
+    self.assertEqual(model.flex_ipc[flex_id('fl_main')], 1)
+    self.assertEqual(model.flex_ipc[flex_id('fl_pos')], 0)
+    self.assertEqual(model.flex_ipc[flex_id('fc_main')], 1)
+    self.assertEqual(model.flex_ipc[flex_id('fc_body')], 0)
+    self.assertEqual(model.flex_ipc[flex_id('fc_explicit')], 1)
+
+    xml = spec.to_xml()
+    self.assertIn('<default class="efc_flex">', xml)
+    self.assertIn('name="fl_pos" class="efc_flex"', xml)
+    self.assertIn('name="fc_body" class="efc_flex"', xml)
+    spec2 = mujoco.MjSpec.from_string(xml)
+    self.assertEqual(spec2.flex('fl_pos').classname.name, 'efc_flex')
+    self.assertEqual(spec2.flex('fc_body').classname.name, 'efc_flex')
+    model2 = spec2.compile()
+    np.testing.assert_array_equal(model2.flex_ipc, model.flex_ipc)
+    np.testing.assert_allclose(model2.flex_radius, model.flex_radius)
 
   def test_authored_struct(self):
     spec = mujoco.MjSpec()
@@ -2915,6 +3195,335 @@ class SpecsTest(absltest.TestCase):
         UserWarning, 'may prevent the model from being saved correctly'
     ):
       parent.compile()
+
+  def test_flex_multi_material(self):
+    spec = mujoco.MjSpec.from_string("""
+      <mujoco>
+        <asset>
+          <material name="mat0" rgba="1 0 0 1"/>
+          <material name="mat1" rgba="0 1 0 1"/>
+        </asset>
+        <worldbody>
+          <flexcomp name="f" type="grid" dim="2" count="2 2 1" spacing="0.1 0.1 0.1"
+                    material="mat0"/>
+        </worldbody>
+      </mujoco>
+    """)
+    flex = spec.flexes[0]
+    self.assertEqual(list(flex.material), ['mat0'])
+
+    # Single string assignment works for backward compatibility.
+    flex.material = 'mat1'
+    self.assertEqual(list(flex.material), ['mat1'])
+    model = spec.compile()
+    mat0_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MATERIAL, 'mat0')
+    mat1_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MATERIAL, 'mat1')
+    np.testing.assert_array_equal(model.flex_matid, [mat1_id, mat1_id])
+
+    # Sequence of strings assigns per-element materials.
+    flex.material = ['mat0', 'mat1']
+    self.assertEqual(list(flex.material), ['mat0', 'mat1'])
+    model = spec.compile()
+    np.testing.assert_array_equal(model.flex_matid, [mat0_id, mat1_id])
+
+    # Empty string clears material list.
+    flex.material = ''
+    self.assertEqual(list(flex.material), [])
+    model = spec.compile()
+    np.testing.assert_array_equal(model.flex_matid, [-1, -1])
+
+  def test_char_array_bounds_check(self):
+    spec = mujoco.MjSpec()
+    spec.compiler.eulerseq = 'zyx'
+    self.assertEqual(''.join(spec.compiler.eulerseq), 'zyx')
+
+    with self.assertRaisesRegex(
+        ValueError, 'eulerseq may have at most 3 characters'
+    ):
+      spec.compiler.eulerseq = 'xyzw'
+    self.assertEqual(''.join(spec.compiler.eulerseq), 'zyx')
+
+    with self.assertRaisesRegex(
+        ValueError, 'eulerseq may have at most 3 characters'
+    ):
+      spec.compiler.eulerseq = ['x', 'y', 'z', 'w']
+    self.assertEqual(''.join(spec.compiler.eulerseq), 'zyx')
+
+    tex = spec.add_texture(name='sky', type=mujoco.mjtTexture.mjTEXTURE_SKYBOX)
+    tex.gridlayout = '.U..LFRB.D..'
+    self.assertEqual(''.join(tex.gridlayout), '.U..LFRB.D..')
+
+    with self.assertRaisesRegex(
+        ValueError, 'gridlayout may have at most 12 characters'
+    ):
+      tex.gridlayout = '.' * 13
+    self.assertEqual(''.join(tex.gridlayout), '.U..LFRB.D..')
+
+    tex.gridsize = [2, 4]
+    tex.gridlayout = 'LFRB.D..'
+    self.assertEqual(list(tex.gridlayout)[:8], list('LFRB.D..'))
+    self.assertEqual(list(tex.gridlayout)[8:], ['\x00'] * 4)
+
+  def test_recompile_with_assets_and_vfs(self):
+    cube_obj = textwrap.dedent("""\
+        v -1 -1 -1
+        v  1 -1 -1
+        v  1  1 -1
+        v -1  1 -1
+        v -1 -1  1
+        v  1 -1  1
+        v  1  1  1
+        v -1  1  1
+        f 1 2 3 4
+        f 5 8 7 6
+        f 1 5 6 2
+        f 2 6 7 3
+        f 3 7 8 4
+        f 4 8 5 1
+    """).encode('utf-8')
+    xml = """
+      <mujoco>
+        <asset>
+          <mesh name="box" file="box.obj"/>
+        </asset>
+        <worldbody>
+          <body name="b">
+            <joint name="j" type="hinge"/>
+            <geom type="mesh" mesh="box"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    """
+
+    # Recompile using in-memory spec.assets.
+    spec_assets = mujoco.MjSpec.from_string(xml, assets={'box.obj': cube_obj})
+    m1 = spec_assets.compile()
+    d1 = mujoco.MjData(m1)
+    d1.qpos[0] = 0.42
+    spec_assets.worldbody.add_body(name='extra').add_geom(size=[0.1, 0, 0])
+    m2, d2 = spec_assets.recompile(m1, d1)
+    self.assertEqual(m2.ngeom, 2)
+    self.assertAlmostEqual(d2.qpos[0], 0.42)
+
+    # Recompile using explicit MjVfs.
+    with mujoco.MjVfs() as vfs:
+      vfs['box.obj'] = cube_obj
+      spec_vfs = mujoco.MjSpec.from_string(xml)
+      m3 = spec_vfs.compile(vfs=vfs)
+      d3 = mujoco.MjData(m3)
+      d3.qpos[0] = 0.75
+      spec_vfs.worldbody.add_body(name='extra').add_geom(size=[0.1, 0, 0])
+      m4, d4 = spec_vfs.recompile(m3, d3, vfs=vfs)
+      self.assertEqual(m4.ngeom, 2)
+      self.assertAlmostEqual(d4.qpos[0], 0.75)
+
+      with self.assertRaises(ValueError):
+        spec_assets.recompile(m2, d2, vfs=vfs)
+
+    closed_vfs = mujoco.MjVfs()
+    closed_vfs.close()
+    with self.assertRaises(RuntimeError):
+      spec_vfs.recompile(m4, d4, vfs=closed_vfs)
+
+  def test_bind_sequence_setattr_and_scalar_str_getattr(self):
+    spec = mujoco.MjSpec.from_string("""
+      <mujoco>
+        <worldbody>
+          <body name="b1">
+            <joint name="box" type="hinge" damping="0.1"/>
+            <geom size="0.1"/>
+          </body>
+          <body name="b2">
+            <joint name="sphere" type="hinge" damping="0.2"/>
+            <geom size="0.1"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    """)
+    joints = [spec.joint('box'), spec.joint('sphere')]
+    model = spec.compile()
+    data = mujoco.MjData(model)
+
+    self.assertEqual(model.bind(joints).id, [0, 1])
+    self.assertEqual(data.bind(joints).id, [0, 1])
+    self.assertEqual(model.bind(joints).name, ['box', 'sphere'])
+    self.assertEqual(data.bind(joints).name, ['box', 'sphere'])
+
+    model.bind(joints).damping = [0.5, 1.5]
+    np.testing.assert_allclose(model.bind(joints).damping, [0.5, 1.5])
+    np.testing.assert_allclose(model.dof_damping, [0.5, 1.5])
+
+  def test_closed_vfs_raises(self):
+    vfs = mujoco.MjVfs()
+    vfs.close()
+    with self.assertRaisesWithLiteralMatch(RuntimeError, "VFS is closed"):
+      mujoco.MjSpec.from_string("<mujoco/>", vfs=vfs)
+    spec = mujoco.MjSpec.from_string("<mujoco/>")
+    with self.assertRaisesWithLiteralMatch(RuntimeError, "VFS is closed"):
+      spec.compile(vfs=vfs)
+    with self.assertRaisesWithLiteralMatch(RuntimeError, "VFS is closed"):
+      spec.fuse_static(vfs=vfs)
+    with self.assertRaisesWithLiteralMatch(RuntimeError, "VFS is closed"):
+      spec.discard_visual(vfs=vfs)
+
+  def test_mesh_userfacetexcoord_to_xml_roundtrip(self):
+    spec = mujoco.MjSpec()
+    mesh = spec.add_mesh(name='tet')
+    mesh.uservert = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]
+    mesh.userface = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]
+    mesh.usertexcoord = [0, 0, 1, 0, 0, 1] * 4
+    mesh.userfacetexcoord = list(range(12))
+    spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname='tet')
+
+    # Uncompiled to_xml round-trip.
+    xml_uncompiled = spec.to_xml()
+    reloaded = mujoco.MjSpec.from_string(xml_uncompiled).compile()
+    np.testing.assert_array_equal(
+        reloaded.mesh_facetexcoord.ravel(), list(range(12))
+    )
+
+    # Compiled to_xml round-trip.
+    model = spec.compile()
+    xml_compiled = spec.to_xml()
+    reloaded_compiled = mujoco.MjSpec.from_string(xml_compiled).compile()
+    np.testing.assert_array_equal(
+        reloaded_compiled.mesh_facetexcoord, model.mesh_facetexcoord
+    )
+    np.testing.assert_allclose(
+        reloaded_compiled.mesh_texcoord, model.mesh_texcoord
+    )
+
+  def test_option_solmix(self):
+    spec = mujoco.MjSpec()
+    self.assertEqual(spec.option.solmix, mujoco.mjtSolMix.mjSOLMIX_AVERAGE)
+    spec.option.solmix = mujoco.mjtSolMix.mjSOLMIX_SERIES
+    g0 = spec.worldbody.add_geom(
+        name='g0', size=[0.1, 0, 0], solref=[0.02, 1], solimp=[0, 0.95, 0.01, 0.5, 2]
+    )
+    g1 = spec.worldbody.add_geom(
+        name='g1', size=[0.1, 0, 0], solref=[0.004, 1], solimp=[0.9, 0.8, 0, 0.5, 2]
+    )
+    spec.add_pair(
+        geomname1=g0.name,
+        geomname2=g1.name,
+        solref=[np.nan, 0],
+        solimp=[np.nan, 0, 0, 0, 0],
+    )
+    model = spec.compile()
+    self.assertEqual(model.opt.solmix, mujoco.mjtSolMix.mjSOLMIX_SERIES)
+    np.testing.assert_allclose(
+        model.pair_solref[0], [np.sqrt(0.5 * (0.02**2 + 0.004**2)), 1.0]
+    )
+    np.testing.assert_allclose(
+        model.pair_solimp[0],
+        [0.0, 2 * 0.95 * 0.8 / (0.95 + 0.8), 0.005, 0.5, 2.0],
+    )
+    xml = spec.to_xml()
+    self.assertIn('solmix="series"', xml)
+    reloaded = mujoco.MjSpec.from_string(xml).compile()
+    self.assertEqual(reloaded.opt.solmix, mujoco.mjtSolMix.mjSOLMIX_SERIES)
+
+  def test_capstan_spec(self):
+    spec = mujoco.MjSpec()
+    b = spec.worldbody.add_body()
+    b.add_joint(type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0, 0, 1])
+    b.add_geom(size=[0.05, 0, 0])
+    b.add_site(name='s0', pos=[-1, 0, 0])
+    spec.worldbody.add_site(name='peg', pos=[0, 0, 1])
+    spec.worldbody.add_site(name='s1', pos=[1, 0, 0])
+
+    ten = spec.add_tendon(
+        name='t', stiffness=50.0, tensionref=mujoco.mjtTendonRef.mjTENREF_FIRST
+    )
+    ten.wrap_site('s0')
+    w = ten.wrap_site('peg')
+    w.capstan = 0.45
+    ten.wrap_site('s1')
+
+    m = spec.compile()
+    self.assertEqual(m.ncap, 1)
+    self.assertEqual(
+        m.tendon_tensionref[0], mujoco.mjtTendonRef.mjTENREF_FIRST
+    )
+    self.assertAlmostEqual(m.wrap_capstan[1], 0.45)
+    self.assertIn('capstan="0.45"', spec.to_xml())
+    self.assertIn('tensionref="first"', spec.to_xml())
+
+    ten.tensionref = mujoco.mjtTendonRef.mjTENREF_LAST
+    w.capstan = 0.25
+    m2 = spec.compile()
+    self.assertEqual(
+        m2.tendon_tensionref[0], mujoco.mjtTendonRef.mjTENREF_LAST
+    )
+    self.assertAlmostEqual(m2.wrap_capstan[1], 0.25)
+
+  def test_concurrent_element_refcount(self):
+    xml = textwrap.dedent("""
+      <mujoco>
+        <worldbody>
+          <body name="b"/>
+        </worldbody>
+      </mujoco>
+    """)
+    child_xml = textwrap.dedent("""
+      <mujoco>
+        <worldbody>
+          <body name="c"/>
+        </worldbody>
+      </mujoco>
+    """)
+    # Wrap handles and copies before each barrier so concurrent drops isolate
+    # mjCBase/mjCDef/mjCModel Release() refcounts without hitting pybind11's
+    # custom-holder init_instance race on concurrent first-time wrapping.
+    num_workers = 5
+    iters = 200
+    slots = [None] * num_workers
+    start_barrier = threading.Barrier(num_workers + 1)
+    done_barrier = threading.Barrier(num_workers + 1)
+    errors = []
+
+    def worker(idx):
+      try:
+        for _ in range(iters):
+          start_barrier.wait()
+          slots[idx] = None
+          done_barrier.wait()
+      except BaseException as exc:  # pylint: disable=broad-exception-caught
+        errors.append(exc)
+        start_barrier.abort()
+        done_barrier.abort()
+
+    threads = [
+        threading.Thread(target=worker, args=(i,)) for i in range(num_workers)
+    ]
+    for t in threads:
+      t.start()
+    try:
+      for _ in range(iters):
+        s = mujoco.MjSpec.from_string(xml)
+        body = s.body('b')
+        default = s.default
+        self.assertEqual(body.name, 'b')
+        self.assertEqual(default.name, 'main')
+        child = mujoco.MjSpec.from_string(child_xml)
+        frame = s.worldbody.add_frame()
+        s.attach(child, frame=frame, prefix='c_')
+        copy0 = s.copy()
+        copy1 = s.copy()
+        self.assertIsNotNone(copy0.body('c_c'))
+        del child, frame
+        slots[:] = [s, body, default, copy0, copy1]
+        del s, body, default, copy0, copy1
+        start_barrier.wait()
+        done_barrier.wait()
+    except BaseException:
+      start_barrier.abort()
+      done_barrier.abort()
+      raise
+    finally:
+      for t in threads:
+        t.join()
+    self.assertEmpty(errors)
 
 
 if __name__ == '__main__':

@@ -91,6 +91,8 @@ inline constexpr mjXAttr kOptionAttrs[] = {
   {"ccd_iterations", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjOption, ccd_iterations)},
   {"sdf_iterations", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjOption, sdf_iterations)},
   {"sdf_initpoints", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjOption, sdf_initpoints)},
+  {"fricmix", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjOption, fricmix), fricmix_map, fricmix_sz},
+  {"solmix", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjOption, solmix), solmix_map, solmix_sz},
 };
 inline constexpr int kOptionAttrsN = sizeof(kOptionAttrs) / sizeof(kOptionAttrs[0]);
 
@@ -152,7 +154,6 @@ inline constexpr mjXAttr kHeadlightAttrs[] = {
   {"ambient", mjXAttr::kFloat, 3, true, false, false, false, (int)offsetof(mjVisual, headlight.ambient)},
   {"diffuse", mjXAttr::kFloat, 3, true, false, false, false, (int)offsetof(mjVisual, headlight.diffuse)},
   {"specular", mjXAttr::kFloat, 3, true, false, false, false, (int)offsetof(mjVisual, headlight.specular)},
-  {"active", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjVisual, headlight.active)},
 };
 inline constexpr int kHeadlightAttrsN = sizeof(kHeadlightAttrs) / sizeof(kHeadlightAttrs[0]);
 
@@ -234,6 +235,7 @@ inline constexpr mjXAttr kMeshAttrs[] = {
   {"normal", mjXAttr::kFloatVec, 1, true, false, true, false, (int)offsetof(mjsMesh, usernormal)},
   {"texcoord", mjXAttr::kFloatVec, 1, true, false, true, false, (int)offsetof(mjsMesh, usertexcoord)},
   {"face", mjXAttr::kIntVec, 1, true, false, true, false, (int)offsetof(mjsMesh, userface)},
+  {"facetexcoord", mjXAttr::kIntVec, 1, true, false, true, false, (int)offsetof(mjsMesh, userfacetexcoord)},
   {"refpos", mjXAttr::kDouble, 3, true, false, true, false, (int)offsetof(mjsMesh, refpos)},
   {"refquat", mjXAttr::kDouble, 4, true, false, true, false, (int)offsetof(mjsMesh, refquat)},
   {"scale", mjXAttr::kDouble, 3, true, false, false, false, (int)offsetof(mjsMesh, scale)},
@@ -345,6 +347,7 @@ inline constexpr mjXAttr kJointAttrs[] = {
   {"margin", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsJoint, margin)},
   {"ref", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsJoint, ref)},
   {"springref", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsJoint, springref)},
+  {"springyield", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsJoint, springyield)},
   {"armature", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsJoint, armature)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsJoint, damping)},
   {"frictionloss", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsJoint, frictionloss)},
@@ -367,7 +370,6 @@ inline constexpr mjXAttr kGeomAttrs[] = {
   {"mass", mjXAttr::kDouble, 1, true, false, false, true, (int)offsetof(mjsGeom, mass)},
   {"density", mjXAttr::kDouble, 1, true, false, false, true, (int)offsetof(mjsGeom, density)},
   {"shellinertia", mjXAttr::kEnum, 1, true, false, false, true, (int)offsetof(mjsGeom, typeinertia), bool_map, 2},
-  {"solmix", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsGeom, solmix)},
   {"solref", mjXAttr::kNum, mjNREF, false, false, false, false, (int)offsetof(mjsGeom, solref)},
   {"solimp", mjXAttr::kNum, mjNIMP, false, false, false, false, (int)offsetof(mjsGeom, solimp)},
   {"margin", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsGeom, margin)},
@@ -380,6 +382,7 @@ inline constexpr mjXAttr kGeomAttrs[] = {
   {"mesh", mjXAttr::kString, 1, true, false, false, false, (int)offsetof(mjsGeom, meshname)},
   {"fitscale", mjXAttr::kDouble, 1, true, false, false, true, (int)offsetof(mjsGeom, fitscale)},
   {"rgba", mjXAttr::kFloat, 4, true, false, false, false, (int)offsetof(mjsGeom, rgba)},
+  {"castshadow", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsGeom, castshadow)},
   {"fluidcoef", mjXAttr::kNum, 5, false, false, false, false, (int)offsetof(mjsGeom, fluid_coefs)},
   {"user", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsGeom, userdata)},
 };
@@ -416,6 +419,7 @@ inline constexpr mjXAttr kCameraAttrs[] = {
   {"principal", mjXAttr::kFloat, 2, true, false, false, true, (int)offsetof(mjsCamera, principal_length)},
   {"principalpixel", mjXAttr::kFloat, 2, true, false, false, true, (int)offsetof(mjsCamera, principal_pixel)},
   {"sensorsize", mjXAttr::kFloat, 2, true, false, false, true, (int)offsetof(mjsCamera, sensor_size)},
+  {"distortion", mjXAttr::kFloat, mjNDISTCOEF, false, false, false, false, (int)offsetof(mjsCamera, distortion)},
   {"user", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsCamera, userdata)},
 };
 inline constexpr int kCameraAttrsN = sizeof(kCameraAttrs) / sizeof(kCameraAttrs[0]);
@@ -447,6 +451,7 @@ inline constexpr int kLightAttrsN = sizeof(kLightAttrs) / sizeof(kLightAttrs[0])
 inline constexpr mjXAttr kElasticityAttrs[] = {
   {"young", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, young)},
   {"poisson", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, poisson)},
+  {"shear", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, shear)},
   {"damping", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, damping)},
   {"thickness", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, thickness)},
   {"elastic2d", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsFlex, elastic2d), elastic2d_map, elastic2d_sz},
@@ -462,14 +467,15 @@ inline constexpr mjXAttr kFlexcomp_contactAttrs[] = {
   {"condim", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsFlex, condim)},
   {"priority", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsFlex, priority)},
   {"friction", mjXAttr::kDouble, 3, false, false, false, false, (int)offsetof(mjsFlex, friction)},
-  {"solmix", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, solmix)},
   {"solref", mjXAttr::kNum, mjNREF, false, false, false, false, (int)offsetof(mjsFlex, solref)},
   {"solimp", mjXAttr::kNum, mjNIMP, false, false, false, false, (int)offsetof(mjsFlex, solimp)},
   {"margin", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, margin)},
   {"gap", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, gap)},
   {"selfcollide", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsFlex, selfcollide), flexself_map, flexself_sz},
   {"activelayers", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsFlex, activelayers)},
-  {"passive", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsFlex, passive), bool_map, 2},
+  {"adhesion", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, adhesion)},
+  {"adhesionside", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsFlex, adhesionside), adhesionside_map, adhesionside_sz},
+  {"ipc", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsFlex, ipc)},
 };
 inline constexpr int kFlexcomp_contactAttrsN = sizeof(kFlexcomp_contactAttrs) / sizeof(kFlexcomp_contactAttrs[0]);
 
@@ -477,18 +483,18 @@ inline constexpr int kFlexcomp_contactAttrsN = sizeof(kFlexcomp_contactAttrs) / 
 inline constexpr mjXAttr kFlexAttrs[] = {
   {"name", mjXAttr::kName, 1, true, false, true, false, -1},
   {"group", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsFlex, group)},
-  {"dim", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsFlex, dim)},
+  {"dim", mjXAttr::kInt, 1, true, false, true, false, (int)offsetof(mjsFlex, dim)},
   {"radius", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, radius)},
-  {"material", mjXAttr::kString, 1, true, false, false, false, (int)offsetof(mjsFlex, material)},
+  {"material", mjXAttr::kStringVec, 1, true, false, false, true, (int)offsetof(mjsFlex, material)},
   {"rgba", mjXAttr::kFloat, 4, true, false, false, false, (int)offsetof(mjsFlex, rgba)},
   {"flatskin", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsFlex, flatskin)},
-  {"body", mjXAttr::kStringVec, 1, true, true, false, false, (int)offsetof(mjsFlex, vertbody)},
-  {"vertex", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsFlex, vert)},
-  {"element", mjXAttr::kIntVec, 1, true, true, false, false, (int)offsetof(mjsFlex, elem)},
-  {"texcoord", mjXAttr::kFloatVec, 1, true, false, false, false, (int)offsetof(mjsFlex, texcoord)},
-  {"elemtexcoord", mjXAttr::kIntVec, 1, true, false, false, false, (int)offsetof(mjsFlex, elemtexcoord)},
-  {"node", mjXAttr::kStringVec, 1, true, false, false, false, (int)offsetof(mjsFlex, nodebody)},
-  {"nodecoord", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsFlex, node)},
+  {"body", mjXAttr::kStringVec, 1, true, true, true, false, (int)offsetof(mjsFlex, vertbody)},
+  {"vertex", mjXAttr::kDoubleVec, 1, true, false, true, false, (int)offsetof(mjsFlex, vert)},
+  {"element", mjXAttr::kIntVec, 1, true, true, true, false, (int)offsetof(mjsFlex, elem)},
+  {"texcoord", mjXAttr::kFloatVec, 1, true, false, true, false, (int)offsetof(mjsFlex, texcoord)},
+  {"elemtexcoord", mjXAttr::kIntVec, 1, true, false, true, false, (int)offsetof(mjsFlex, elemtexcoord)},
+  {"node", mjXAttr::kStringVec, 1, true, false, true, false, (int)offsetof(mjsFlex, nodebody)},
+  {"nodecoord", mjXAttr::kDoubleVec, 1, true, false, true, false, (int)offsetof(mjsFlex, node)},
 };
 inline constexpr int kFlexAttrsN = sizeof(kFlexAttrs) / sizeof(kFlexAttrs[0]);
 
@@ -536,6 +542,8 @@ inline constexpr mjXAttr kSpatialAttrs[] = {
   {"solreffriction", mjXAttr::kNum, mjNREF, false, false, false, false, (int)offsetof(mjsTendon, solref_friction)},
   {"solimpfriction", mjXAttr::kNum, mjNIMP, false, false, false, false, (int)offsetof(mjsTendon, solimp_friction)},
   {"frictionloss", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsTendon, frictionloss)},
+  {"tensionref", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsTendon, tensionref), tendonref_map, tendonref_sz},
+  {"springyield", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsTendon, springyield)},
   {"width", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsTendon, width)},
   {"material", mjXAttr::kString, 1, true, false, false, false, (int)offsetof(mjsTendon, material)},
   {"margin", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsTendon, margin)},
@@ -560,6 +568,7 @@ inline constexpr mjXAttr kFixedAttrs[] = {
   {"solreffriction", mjXAttr::kNum, mjNREF, false, false, false, false, (int)offsetof(mjsTendon, solref_friction)},
   {"solimpfriction", mjXAttr::kNum, mjNIMP, false, false, false, false, (int)offsetof(mjsTendon, solimp_friction)},
   {"frictionloss", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsTendon, frictionloss)},
+  {"springyield", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsTendon, springyield)},
   {"margin", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsTendon, margin)},
   {"stiffness", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsTendon, stiffness)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsTendon, damping)},
@@ -1153,6 +1162,7 @@ inline constexpr mjXAttr kKeyAttrs[] = {
   {"mpos", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsKey, mpos)},
   {"mquat", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsKey, mquat)},
   {"ctrl", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsKey, ctrl)},
+  {"plastic", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsKey, plastic)},
 };
 inline constexpr int kKeyAttrsN = sizeof(kKeyAttrs) / sizeof(kKeyAttrs[0]);
 

@@ -44,8 +44,12 @@ UI framework
 Getting started
 ~~~~~~~~~~~~~~~
 
-MuJoCo is an open-source project. Pre-built dynamic libraries are available for x86_64 and arm64 machines running
-Windows, Linux, and macOS. These can be downloaded from the `GitHub Releases page
+To try MuJoCo in your browser with nothing to install, visit `mujoco.org <https://mujoco.org>`__, or open and drag and
+drop your own models at `live.mujoco.org <https://live.mujoco.org>`__, which runs the WebAssembly version of the
+:ref:`MuJoCo Studio <Studio>` app.
+
+MuJoCo is an open-source project. Pre-built dynamic libraries are available for Linux (x86_64 and aarch64), Windows
+(x86_64), and macOS (arm64). These can be downloaded from the `GitHub Releases page
 <https://github.com/google-deepmind/mujoco/releases>`_. Users who do not intend to develop or modify core MuJoCo code
 are encouraged to use our pre-built libraries, as these come bundled with the same versions of dependencies that we
 regularly test against, and benefit from build flags that have been tuned for performance. Our pre-built libraries are
@@ -53,18 +57,23 @@ almost entirely self-contained and do not require any other library to be presen
 also hide all symbols apart from those that form MuJoCo's public API, thus ensuring that it can coexist with any other
 libraries that may be loaded into the process (including other versions of libraries that MuJoCo depends on).
 
-The pre-built distribution is a single .zip on Windows, .dmg on macOS, and .tar.gz on Linux. There is no installer.
-On Windows and Linux, simply extract the archive in a directory of your choice. From the ``bin`` subdirectory, you can
-now run the precompiled code samples, for example:
+The pre-built distribution is a single ``.dmg`` on macOS, ``.zip`` on Windows, and ``.tar.gz`` on Linux; there is no
+installer. On macOS and Windows, both :ref:`MuJoCo Studio <StudioApp>` and :ref:`simulate <saSimulate>` are packaged as
+standalone desktop applications (``MuJoCoStudio.app`` and ``MuJoCo.app`` in the macOS ``.dmg``;
+``bin\mujoco_studio.exe`` and ``bin\simulate.exe`` in the Windows ``.zip``) that you can double-click to launch and
+drop model files onto.
+
+On Windows and Linux, extract the archive in a directory of your choice. From a terminal in the ``bin`` subdirectory,
+you can also run :ref:`MuJoCo Studio <StudioApp>` or the precompiled code samples such as :ref:`simulate <saSimulate>`:
 
 .. code-block:: Text
 
-     Windows:           simulate ..\model\humanoid\humanoid.xml
-     Linux and macOS:   ./simulate ../model/humanoid/humanoid.xml
+     Windows:   mujoco_studio ..\model\humanoid\humanoid.xml
+     Linux:     ./mujoco_studio ../model/humanoid/humanoid.xml
 
-The directory structure is shown below. Users can re-organize it if needed, as well as install the dynamic libraries in
-other directories and set the path accordingly. The only file created automatically is MUJOCO_LOG.TXT in the executable
-directory; it contains error and warning messages, and can be deleted at any time.
+The directory structure of the Windows and Linux archives is shown below. Users can re-organize it if needed, as well as
+install the dynamic libraries in other directories and set the path accordingly. The only file created automatically is
+MUJOCO_LOG.TXT in the executable directory; it contains error and warning messages, and can be deleted at any time.
 
 .. code-block:: Text
 
@@ -79,10 +88,10 @@ working development environment. We provide a cross-platform `CMake
 <https://github.com/google-deepmind/mujoco/blob/main/sample/CMakeLists.txt>`__ setup that can be used to build sample
 applications independently of the MuJoCo library itself.
 
-On macOS, the DMG disk image contains ``MuJoCo.app``, which you can double-click to launch the ``simulate`` GUI. You can
-also drag ``MuJoCo.app`` into the ``/Applications`` on your system, as you would to install any other app. As well as the
-``MuJoCo.app`` `Application Bundle <https://developer.apple.com/go/?id=bundle-
-structure>`__, the DMG includes the ``mujoco.framework`` subdirectory containing the MuJoCo dynamic library and all of
+On macOS, you can drag ``MuJoCoStudio.app`` and ``MuJoCo.app`` from the ``.dmg`` into ``/Applications`` to install them
+like any other `application bundle <https://developer.apple.com/go/?id=bundle-structure>`__ (their executables inside
+``Contents/MacOS/`` can also be run from a terminal). Alongside the app bundles, the DMG includes the
+``mujoco.framework`` subdirectory containing the MuJoCo dynamic library and all of
 its public headers. If you are using Xcode, you can import it as a framework dependency on your project. (This also
 works for Swift projects without any modification). If you are building manually, you can use ``-F`` and
 ``-framework mujoco`` to specify the header search path and the library search path respectively.
@@ -126,6 +135,40 @@ target directory.
    `continuous integration setup <https://github.com/google-deepmind/mujoco/blob/main/.github/workflows/build.yml>`_ on
    GitHub.
 
+.. _inBuildOffline:
+
+Offline builds and overriding dependencies
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In air-gapped or restricted-network environments, you can pre-fetch MuJoCo's CMake dependencies on an online machine
+with ``cmake/populate_dep_cache.py`` and pass the resulting directory via ``MUJOCO_CMAKE_DEP_CACHE``:
+
+.. code-block:: shell
+
+   # On an online machine:
+   python3 cmake/populate_dep_cache.py --output-dir /path/to/cache
+
+   # On the offline machine:
+   cmake -B build -DMUJOCO_CMAKE_DEP_CACHE=/path/to/cache
+   cmake --build build
+
+You can also override individual dependency versions or sources from the CMake command line without editing CMake
+files:
+
+- ``-DMUJOCO_DEP_VERSION_<dep>=<tag_or_sha>`` overrides the tag or commit fetched for a dependency (online, or offline
+  when a matching ``<LIB>-<tag_or_sha>.tar.gz`` tarball is placed in ``MUJOCO_CMAKE_DEP_CACHE``).
+- ``-DFETCHCONTENT_SOURCE_DIR_<DEP>=<path>`` points CMake's ``FetchContent`` directly at a local checkout or custom
+  fork (note that CMake skips ``PATCH_COMMAND`` for pre-populated source directories).
+
+**Caveats:**
+
+- A local ``git`` binary is still required during offline builds for dependencies that apply patches via
+  ``git --git-dir=. apply`` (``qhull``, ``ccd``, ``abseil``, ``filament``, and ``libwebp``; MinGW ``benchmark`` builds
+  also require ``sed``).
+- For offline Python binding builds, pass ``-DMUJOCO_CMAKE_DEP_CACHE=/path/to/cache`` through ``MUJOCO_CMAKE_ARGS``.
+- For offline OpenUSD builds (``-DMUJOCO_WITH_USD=ON``), pass ``--include-usd`` to ``cmake/populate_dep_cache.py`` and
+  pre-build OpenUSD via ``cmake/third_party_deps/openusd`` with ``-DMUJOCO_CMAKE_DEP_CACHE=/path/to/cache``.
+
 .. _inBuildBazel:
 
 Building with Bazel
@@ -162,6 +205,27 @@ The main targets are:
 - ``@mujoco//plugin/<name>:register``, where ``<name>`` is ``actuator``, ``elasticity``, ``sdf`` or ``sensor``: the
   bundled plugins, which register themselves when linked in.
 - ``@mujoco//python/mujoco``: the Python bindings, see :ref:`PyBuildBazel`.
+
+To build your own :ref:`plugin<exPlugin>` as a shared library, like the bundled ones, use the ``mujoco_plugin`` macro.
+The library links against ``@mujoco//:mujoco_shared`` and exports no symbols; load it at run time with
+:ref:`mj_loadPluginLibrary`, which runs its :ref:`registration<exRegistration>` code:
+
+.. code-block:: python
+
+   load("@mujoco//plugin:mujoco_plugin.bzl", "mujoco_plugin")
+
+   cc_library(
+       name = "my_plugin_lib",
+       srcs = ["my_plugin.cc"],
+       deps = ["@mujoco"],
+       alwayslink = True,
+   )
+
+   # Builds libmy_plugin.so (libmy_plugin.dylib on macOS).
+   mujoco_plugin(
+       name = "my_plugin",
+       deps = [":my_plugin_lib"],
+   )
 
 To use single-precision floating point (``mjUSESINGLE``), build with ``--@mujoco//:single_precision``.
 

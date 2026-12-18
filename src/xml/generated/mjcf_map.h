@@ -24,7 +24,6 @@
 
 #include <mujoco/mjspec.h>
 #include <mujoco/mjtype.h>
-#include "user/user_composite.h"
 #include "user/user_flexcomp.h"
 #include "xml/xml_util.h"
 
@@ -115,8 +114,9 @@ inline constexpr int geomtype_sz = 9;
 inline constexpr mjMap projection_map[] = {
   {"perspective",   mjPROJ_PERSPECTIVE},
   {"orthographic",  mjPROJ_ORTHOGRAPHIC},
+  {"fisheye",       mjPROJ_FISHEYE},
 };
-inline constexpr int projection_sz = 2;
+inline constexpr int projection_sz = 3;
 
 // enum camlight
 inline constexpr mjMap camlight_map[] = {
@@ -184,6 +184,13 @@ inline constexpr mjMap solver_map[] = {
 };
 inline constexpr int solver_sz = 3;
 
+// enum solmix
+inline constexpr mjMap solmix_map[] = {
+  {"average",  mjSOLMIX_AVERAGE},
+  {"series",   mjSOLMIX_SERIES},
+};
+inline constexpr int solmix_sz = 2;
+
 // enum equality
 inline constexpr mjMap equality_map[] = {
   {"connect",     mjEQ_CONNECT},
@@ -196,6 +203,14 @@ inline constexpr mjMap equality_map[] = {
   {"distance",    mjEQ_DISTANCE},
 };
 inline constexpr int equality_sz = 8;
+
+// enum tendonref
+inline constexpr mjMap tendonref_map[] = {
+  {"mean",   mjTENREF_MEAN},
+  {"first",  mjTENREF_FIRST},
+  {"last",   mjTENREF_LAST},
+};
+inline constexpr int tendonref_sz = 3;
 
 // enum texture
 inline constexpr mjMap texture_map[] = {
@@ -418,40 +433,6 @@ inline constexpr mjMap lrmode_map[] = {
 };
 inline constexpr int lrmode_sz = 4;
 
-// enum comp
-inline constexpr mjMap comp_map[] = {
-  {"particle",  mjCOMPTYPE_PARTICLE},
-  {"grid",      mjCOMPTYPE_GRID},
-  {"rope",      mjCOMPTYPE_ROPE},
-  {"loop",      mjCOMPTYPE_LOOP},
-  {"cable",     mjCOMPTYPE_CABLE},
-  {"cloth",     mjCOMPTYPE_CLOTH},
-};
-inline constexpr int comp_sz = 6;
-
-// enum jkind
-inline constexpr mjMap jkind_map[] = {
-  {"main",  mjCOMPKIND_JOINT},
-};
-inline constexpr int jkind_sz = 1;
-
-// enum initial
-inline constexpr mjMap initial_map[] = {
-  {"none",  0},
-  {"free",  1},
-  {"ball",  2},
-};
-inline constexpr int initial_sz = 3;
-
-// enum shape
-inline constexpr mjMap shape_map[] = {
-  {"s",       mjCOMPSHAPE_LINE},
-  {"cos(s)",  mjCOMPSHAPE_COS},
-  {"sin(s)",  mjCOMPSHAPE_SIN},
-  {"0",       mjCOMPSHAPE_ZERO},
-};
-inline constexpr int shape_sz = 4;
-
 // enum meshinertia
 inline constexpr mjMap meshinertia_map[] = {
   {"convex",  mjMESH_INERTIA_CONVEX},
@@ -515,6 +496,14 @@ inline constexpr mjMap flexself_map[] = {
 };
 inline constexpr int flexself_sz = 5;
 
+// enum fricmix
+inline constexpr mjMap fricmix_map[] = {
+  {"max",        mjFRICMIX_MAX},
+  {"geometric",  mjFRICMIX_GEOMETRIC},
+  {"min",        mjFRICMIX_MIN},
+};
+inline constexpr int fricmix_sz = 3;
+
 // enum elastic2d
 inline constexpr mjMap elastic2d_map[] = {
   {"none",     0},
@@ -535,10 +524,17 @@ inline constexpr int flexsection_sz = 2;
 inline constexpr mjMap flexeq_map[] = {
   {"false",   0},
   {"true",    1},
-  {"vert",    2},
   {"strain",  3},
 };
-inline constexpr int flexeq_sz = 4;
+inline constexpr int flexeq_sz = 3;
+
+// enum adhesionside
+inline constexpr mjMap adhesionside_map[] = {
+  {"both",  0},
+  {"pos",   1},
+  {"neg",   2},
+};
+inline constexpr int adhesionside_sz = 3;
 // clang-format on
 
 #endif  // MUJOCO_SRC_XML_GENERATED_MJCF_MAP_H_

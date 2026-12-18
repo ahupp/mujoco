@@ -5,6 +5,7 @@ Computation
     :hidden:
 
     fluid
+    speculative
 
 
 Introduction
@@ -484,6 +485,42 @@ The damping polynomial takes the anti-symmetrized form (where :math:`v` is veloc
   then ``jnt_stiffness[i] = a``, ``jnt_stiffnesspoly[i*mjNPOLY] = b`` and ``jnt_stiffnesspoly[i*mjNPOLY + 1] = c``.
   A future breaking change of the C-API may unify the linear and higher-order coefficients into a single array.
 
+.. _geCable:
+
+Cables
+^^^^^^
+
+A :ref:`spatial<tendon-spatial>` tendon with :ref:`springlength<tendon-spatial-springlength>` :at-val:`"0 L"`,
+:math:`L > 0`, is a *cable*: an elastic, pull-only tendon (distinct from 1D deformable :ref:`flex<deformable-flex>`
+rods such as ``model/flex/cable.xml``) that pulls when stretched beyond :math:`L` and applies no force when slack;
+:ref:`fixed<tendon-fixed>` tendons are never cables. Its spring and damper are combined into a single pull-only
+tension. Let :math:`x = l - L` be the stretch, :math:`S = f_s(x)` the spring force magnitude for :math:`x > 0`
+(including the stiffness :ref:`polynomial<gePolynomial>`), and :math:`D = f_d(v)` the damper force (including the
+damping polynomial and the damping of actuators acting on the tendon), positive when the cable lengthens. The tension is
+
+.. math::
+   T = \begin{cases}
+     0 & x \leq 0 \ \textrm{or} \ S \leq 0 \\
+     S \left(1 + \dfrac{D}{\sqrt{S^2 + D^2}}\right) & D \leq 0 \\
+     S \left(1 + \dfrac{2D}{\sqrt{4S^2 + D^2}}\right) & D > 0
+   \end{cases}
+
+and the force along the tendon is :math:`-T`. The tension is never negative (the cable never pushes), is bounded by
+:math:`3S`, vanishes continuously as :math:`x \to 0`, and is twice continuously differentiable across :math:`D = 0`. For
+small :math:`|D|` it equals the usual :math:`S + D`. The spring part is reported in ``mjData.qfrc_spring`` (:math:`-S`)
+and the rest in ``mjData.qfrc_damper`` (:math:`-(T - S)`). Disabling springs (:ref:`spring<option-flag-spring>`)
+removes the force entirely; disabling dampers (:ref:`damper<option-flag-damper>`) gives :math:`T = S`.
+
+- A cable with zero stiffness applies no force, including from its damping or from actuator damping on the tendon;
+  the compiler warns when such damping is present.
+- If a non-monotone stiffness polynomial gives a non-positive spring force :math:`S \leq 0`, the cable tension is zero
+  while the reported potential energy (``mjData.energy[0]``) still integrates the polynomial.
+- Damping does not act on a slack cable, and bounding the tension by :math:`3S` limits how much damping can act on a
+  taut one: heavy damping buys nothing beyond a damping ratio of about 1.
+- Prefer :ref:`integrator<option-integrator>` ``discrete``. With coarse time steps, keep the damping ratio of each
+  cable below about 3, and lower for antagonist cables acting on the same body, to avoid a step-to-step tension
+  oscillation.
+
 .. _geIntegration:
 
 Numerical integration
@@ -648,11 +685,16 @@ Implicit-in-velocity (``implicit``)
    are currently ignored since even though computing them is possible, it is complicated, and numerical tests show that
    including them does not confer much benefit. That said, analytical derivatives of constraint forces are planned for a
    future version. Additionally, we restrict :math:`D` to have the same sparsity pattern as :math:`M`, for computational
-   efficiency. This restriction will exclude damping in tendons which connect bodies that are on different branches of
-   the kinematic tree. Since :math:`D` is not symmetric, we cannot use Cholesky factorization, but because :math:`D` and
-   :math:`M` have the same sparsity pattern corresponding to the topology of the kinematic tree, reverse-order
-   :math:`LU` factorization of :math:`\widehat{M}` is guaranteed to have `no fill-in
-   <https://link.springer.com/book/10.1007/978-1-4899-7560-7>`_.  This factorization is stored ``mjData.qLU``.
+   efficiency. This restriction excludes velocity-dependent tendon and actuator forces (tendon damping, actuator
+   velocity feedback, muscle force-velocity) whose transmission spans different branches of the kinematic tree or
+   different trees. These forces are integrated explicitly. For a single such force this is stable approximately while
+   :math:`h \, b \, J M^{-1} J^T < 2`, where :math:`b` is the damping coefficient and :math:`J` the Jacobian of the
+   tendon or actuator; several such forces combine. The ``discrete`` integrator with the Newton or CG solver does not
+   have this restriction. Since :math:`D` is not symmetric, we cannot use Cholesky factorization, but because :math:`D`
+   and :math:`M` have the same sparsity pattern corresponding to the topology of the kinematic tree, reverse-order
+   :math:`LU` factorization of :math:`\widehat{M}` is guaranteed to have
+   `no fill-in <https://link.springer.com/book/10.1007/978-1-4899-7560-7>`_. This factorization is stored
+   ``mjData.qLU``.
 
 Fast implicit-in-velocity (``implicitfast``)
    For this method, :math:`D` includes derivatives of all forces used in the implicit method, with the exception of the
@@ -681,13 +723,14 @@ Discrete-time (``discrete``)
    :at:`solref` at any timestep. A contact or limit row whose spring is stiffer than the timestep can resolve
    (:at:`timeconst` :math:`\times` :at:`dampratio` :math:`< h`) would however rebound on impact, so under this
    integrator the :ref:`refsafe<option-flag-refsafe>` flag replaces such rows by the resolved row: the stiffest
-   zero-restitution spring for the timestep at the authored damping ratio.
-   Rows with :at:`timeconst` :math:`\times` :at:`dampratio` :math:`\ge h` and equality rows are left as authored; with
-   :at:`refsafe` disabled, every row is honored and :at:`timeconst` :math:`\to 0` approaches the rigid-constraint limit
-   (the violation is removed in one step) rather than an instability. The row's effective impedance is capped at the
-   maximum impedance ``mjMAXIMP``, which keeps the constraint weights well-conditioned. The cost is extra damping of the
-   constraint response, growing with :math:`h/\mathtt{timeconst}`; the specified damping ratio is recovered as
-   :math:`h \to 0`.
+   zero-restitution spring for the timestep at the authored damping ratio. (For elliptic contacts, tangential friction
+   rows evaluate their regularizing impedance prior to this normal-row replacement, preserving their authored stiction
+   stiffness even when the normal row is clamped.) Rows with :at:`timeconst` :math:`\times` :at:`dampratio`
+   :math:`\ge h` and equality rows are left as authored; with :at:`refsafe` disabled, every row is honored and
+   :at:`timeconst` :math:`\to 0` approaches the rigid-constraint limit (the violation is removed in one step) rather
+   than an instability. The row's effective impedance is capped at the maximum impedance ``mjMAXIMP``, which keeps the
+   constraint weights well-conditioned. The cost is extra damping of the constraint response, growing with
+   :math:`h/\mathtt{timeconst}`; the specified damping ratio is recovered as :math:`h \to 0`.
 
    The :math:`h^2K` term makes ``discrete`` the only integrator which is implicit in *position*: joint, tendon and flex
    stiffness and actuator position feedback are stable at timesteps far beyond the explicit stability limit
@@ -697,10 +740,15 @@ Discrete-time (``discrete``)
    gains (clamped to the stabilizing sign), flex elasticity and damping, and the dissipative drag component of fluid
    forces. Terms which fit inside the sparsity pattern of :math:`M` (the joint diagonals, the fluid drag blocks) join
    its tree-structured factorization with no fill-in and add no cost to the solve; the couplings introduced by tendon,
-   actuator and flex terms are applied matrix-free inside the iterative solvers. This split determines solver support:
-   ``CG`` is matrix-free and requires only products with :math:`\widehat{M}`, and ``Newton`` merges the metric directly
-   into its Hessian, while the dual ``PGS`` and :ref:`noslip<option-noslip_iterations>` solvers require an explicit
-   factorization.
+   actuator and flex terms are applied matrix-free inside the iterative solvers. This split determines solver behavior
+   for both the unconstrained smooth solve (``qacc_smooth``) and the constraint solve: ``CG`` stays iterative and
+   matrix-free (requiring only products with :math:`\widehat{M}` and a cheap preconditioner, such as block-SGS on 3D
+   flexes), whereas ``Newton`` merges the metric directly into its Hessian and solves ``qacc_smooth`` directly by
+   Cholesky (using a 3x3-block sparse factor on covered 1D/2D flexes and general sparse or dense Cholesky otherwise)
+   whenever an unconstrained acceleration is needed. On constrained ``discrete`` Newton and CG steps, :ref:`mj_forward`
+   and :ref:`mj_step` skip computing ``qacc_smooth`` and ``efc_b`` (setting both to zero) and start the solver directly
+   from ``qacc_warmstart``; see :ref:`Warmstart<soWarmstart>` for the exact conditions and on-demand computation. The
+   dual ``PGS`` and :ref:`noslip<option-noslip_iterations>` solvers require an explicit factorization.
 
    Under ``PGS``, tendon and actuator terms are therefore excluded from the metric and their forces integrate
    explicitly, like the sparsity-pattern restriction of ``implicit`` above. Noslip post-processing under a primal solver
@@ -726,12 +774,12 @@ Discrete-time (``discrete``)
 
       The following combinations are not supported and raise a runtime error:
 
-      - Models with flex elasticity or passive flex contact under the ``PGS`` :ref:`solver<option-solver>` or with
+      - Models with flex elasticity under the ``PGS`` :ref:`solver<option-solver>` or with
         :ref:`noslip<option-noslip_iterations>` post-processing.
+      - Flex :ref:`edge stiffness<flex-edge-stiffness>` or :ref:`damping<flex-edge-damping>` (use
+        :ref:`elasticity<flex-elasticity>` or :ref:`edge equality<flexcomp-edge-equality>` instead).
       - :ref:`Sleep<option-flag-sleep>` without :ref:`islands<option-flag-island>` (island grouping is required
         to keep metric-coupled trees awake or asleep together).
-      - Interpolated flexes (e.g. flexcomp ``dof="trilinear"``) whose nodes are attached to arbitrary moving bodies
-        under the ``Newton`` solver (these models require the ``CG`` solver).
 
       The following approximations and fallbacks apply under ``discrete``:
 
@@ -749,6 +797,8 @@ Discrete-time (``discrete``)
    a factor of 4 (so the computational effort is identical). In the presence of large velocity-dependent forces, if the
    chosen single-step method integrates those forces implicitly, single-step methods can be significantly more stable
    than RK4.
+
+.. _geChoosingTimestepIntegrator:
 
 .. admonition:: Choosing timestep and integrator
    :class: tip
@@ -931,7 +981,8 @@ with a 1 at the joint address. For tendons this is known as the moment arm vecto
 ``tendon`` : 1
    Tendons are scalar quantities, thus defining friction loss for a tendon always adds one scalar constraint. For
    spatial tendons this could be used to model friction between the tendon and the surfaces it wraps around. Such
-   friction will be load-independent though. To construct a more detailed model of this phenomenon, create several small
+   friction will be load-independent though. For friction that grows with the tension of the tendon, use
+   :ref:`capstan friction<CCapstan>`. To construct a more detailed model of this phenomenon, create several small
    floating spheres and connect them with tendons in series. Then the contacts between the spheres and the surrounding
    surfaces will have load-dependent (i.e., Coulomb) friction, but this is less efficient to simulate.
 
@@ -1477,12 +1528,15 @@ representations of the constraint Jacobian and related matrices.
 
 **Newton** : Newton's method
    This algorithm implements the exact Newton method, with analytical second-order derivatives and Cholesky
-   factorization of the Hessian. The line-search is the same as in the CG method. When constraint states change between
-   iterations (e.g., a constraint transitions from quadratic to linear), the Hessian factorization is updated
-   incrementally via rank-1 Cholesky updates, avoiding full refactorization. Early termination is triggered when any of
-   three quantities falls below :ref:`tolerance<option-tolerance>`: the cost improvement of the last iteration, the
-   gradient norm, and the Newton decrement :math:`\tfrac{1}{2} g^T H^{-1} g` -- the predicted cost improvement of the
-   next iteration. It is the default solver.
+   factorization of the Hessian. In sparse mode, the Hessian :math:`H = \widehat{M} + J^T D J` is factorized as
+   :math:`L^T L` by eliminating rows in reverse order (:math:`\nv - 1` down to :math:`0`, leaves to root); this gives
+   zero fill-in on the kinematic tree :math:`\widehat{M}`, though off-tree constraints can introduce fill-in depending
+   on :ref:`body ordering <CBodyOrdering>`. The line-search is the same as in the CG method. When constraint states
+   change between iterations (e.g., a constraint transitions from quadratic to linear), the Hessian factorization is
+   updated incrementally via rank-1 Cholesky updates, avoiding full refactorization. Early termination is triggered when
+   any of three quantities falls below :ref:`tolerance<option-tolerance>`: the cost improvement of the last iteration,
+   the gradient norm, and the Newton decrement :math:`\tfrac{1}{2} g^T H^{-1} g` -- the predicted cost improvement of
+   the next iteration. It is the default solver.
 
 **PGS** : Projected Gauss-Seidel method
    This is the most common algorithm used in physics simulators, and used to be the default in MuJoCo, until we
@@ -1519,13 +1573,55 @@ representations of the constraint Jacobian and related matrices.
 
 .. _soNoSlip:
 
-**NoSlip** : post-processing pass
-   This is not a standalone solver but a post-processing step, enabled by setting ``noslip_iterations`` to a positive
-   value in :ref:`option <option>`. After the main solver (Newton, CG, or PGS) has converged, the NoSlip solver
-   re-solves the friction dimensions only, using a PGS sweep with :math:`R = 0` (i.e., hard constraints) in those
-   dimensions. This suppresses the contact slip that is inherent to soft-constraint models. However, this cascade of
-   optimization steps no longer solves a single well-defined optimization problem; it is an ad-hoc correction that can
-   occasionally cause instabilities in models with complex multi-contact interactions.
+**NoSlip** : friction slip suppression
+   Enabled by setting :ref:`noslip_iterations<option-noslip_iterations>` to a positive value. Because the
+   soft-constraint formulation allows slow slip in sticking friction dimensions, NoSlip suppresses it by post-processing
+   the soft solution (the primal mode does this inside the main solver). Removing friction compliance makes
+   :ref:`inverse dynamics<moInverse>` ill-defined, since inverse dynamics requires soft constraints. NoSlip has two
+   modes:
+
+   - **Dual pass (default).** After the main solver (Newton, CG, or PGS) has converged, NoSlip re-solves the friction
+     dimensions only, using PGS sweeps with :math:`R = 0` (hard constraints) while holding normal forces fixed (sliding
+     contacts keep their soft normal forces). This requires the dual matrix :math:`AR`, which Newton and CG do not
+     otherwise build. Because this cascade of solves no longer minimizes a single objective, it can occasionally cause
+     instabilities in complex multi-contact systems. Under the ``discrete`` integrator, :math:`AR` uses only the
+     diagonal ``qH`` backbone (disallowing flexes), so the dual pass can over-predict friction on models with multi-DOF
+     tendon or actuator stiffness or damping (bodies held by friction may creep against the load); with Newton or CG,
+     prefer the primal loop there. The dual pass does not apply to :ref:`capstan friction<CCapstan>`.
+   - **Primal loop** (:ref:`primalnoslip<option-flag-primalnoslip>` flag, Newton and CG). After each solve, the
+     reference acceleration of the friction dimensions is shifted by :math:`R_F f_F` (or its antisymmetric tangential
+     projection for pyramidal cones) and the same convex problem is solved again, warm-started and reusing the Hessian
+     factorization. This is the method of multipliers applied to the friction dimensions: the friction force (or
+     tangential pyramid component) is the multiplier and :math:`R_F^{-1}` the penalty weight. Since :math:`R_F` is
+     diagonal, the same row-wise shift is the exact multiplier step for a coupled block of
+     :ref:`capstan friction<CCapstan>`, and every row of an active block counts toward the stopping threshold. The first
+     pass solves the soft problem (at a relaxed tolerance when further passes follow), and further passes converge to
+     the solution with :math:`R_F = 0` in the friction dimensions while normal forces stay soft, so unlike the dual pass
+     the limit solves a single convex problem. Sliding contacts are part of this loop as well as sticking ones: with
+     elliptic cones the sliding solution no longer depends on ``impratio``, and with pyramidal cones the dependence is
+     reduced rather than removed. Normal forces are solved together with friction throughout. Because it never builds
+     :math:`AR` (which is expensive and otherwise unused by Newton and CG), the primal loop can be much cheaper than the
+     dual pass, and under the ``discrete`` integrator it uses the full metric, including coupled tendons, actuators and
+     flexes. In this mode :ref:`noslip_iterations<option-noslip_iterations>` is the maximum number of passes (1 to 5 are
+     typical) rather than PGS sweeps, :ref:`noslip_tolerance<option-noslip_tolerance>` is the threshold on the change of
+     the shift on active friction dimensions between passes, and :ref:`iterations<option-iterations>` caps the total
+     solver iterations over all passes.
+
+   The primal loop is off by default because the dual pass holds some constraints better:
+
+   - Torsional and rolling friction (``condim`` 4 or 6) with small coefficients, including the defaults. Both elliptic
+     and pyramidal contact parameterizations scale their effective regularization as :math:`(\mu_0 / \mu_j)^2`, so with
+     small coefficients the primal loop barely reduces their slip even after many passes, while the dual pass holds
+     them (especially with elliptic cones).
+   - ``frictionloss`` and soft constraints in general. Each pass leaves a fraction :math:`1 - d` of the remaining slip
+     of an uncoupled row, where :math:`d` is the impedance (0.1 at the default :ref:`solimp<CSolverImpedance>`), and
+     the default :ref:`noslip_tolerance<option-noslip_tolerance>` can stop the passes earlier. The dual pass is exact
+     in one sweep on such a row.
+
+   The primal loop is not implemented in MJX, and in MuJoCo Warp it is slower than the dual pass on very small models,
+   with the CG solver, and with Newton and elliptic cones at large batch sizes.
+
+.. _soWarmstart:
 
 **Warmstart**
    Before solving, the solver warmstarts the constraint forces from the previous time step. It evaluates the cost of
@@ -1533,6 +1629,25 @@ representations of the constraint Jacobian and related matrices.
    ``qacc_smooth``). The lower-cost initialization is used. This dual warmstart strategy is robust: it quickly
    bootstraps the solver when constraints persist across time steps, but avoids carrying over stale forces from
    constraints that have disappeared.
+
+   Under the :ref:`discrete<geIntegration>` integrator with the ``Newton`` or ``CG`` solver, :ref:`mj_forward` and
+   :ref:`mj_step` skip computing ``qacc_smooth`` and ``efc_b`` (zeroing constrained DOFs of ``qacc_smooth`` and
+   ``efc_b``) and start the solver directly from ``qacc_warmstart`` when all of the following hold:
+
+   - The effective metric is active on a model that may add terms beyond inertia, joint spring/damper, and fluid drag
+     (flex elasticity, tendon spring/damper, or actuator gain/bias, including 1-DOF entries folded
+     into ``qH``), :ref:`warmstart<option-flag-warmstart>` is enabled, and :ref:`IPC<option-flag-ipc>` is off.
+   - :ref:`NoSlip<soNoSlip>` is off or in primal mode (:ref:`primalnoslip<option-flag-primalnoslip>`).
+   - :ref:`iterations<option-iterations>` is positive and ``nefc > 0``.
+   - For ``CG``, the model has no 1D bending rods (``CG`` with 1D bending rods keeps computing ``qacc_smooth``).
+   - Either :ref:`islands<option-flag-island>` are active with every awake unconstrained DOF governed solely by
+     the factored ``qH``/``qLD`` backbone (no flex stiffness or multi-DOF rank-1 coupling on
+     unconstrained DOFs, in which case unconstrained DOFs are solved directly while constrained islands skip
+     ``qacc_smooth``), or the solver runs monolithically with all DOFs awake (including when
+     :ref:`sleep<option-flag-sleep>` is off).
+
+   To obtain ``qacc_smooth`` on such steps, call :ref:`mj_fwdAcceleration` after :ref:`mj_forward`; ``efc_b`` can
+   then be computed as :math:`J \cdot \mathtt{qacc\_smooth} - \mathtt{efc\_aref}` (e.g., via :ref:`mj_mulJacVec`).
 
    Because every zone of the piecewise-quadratic cost has curvature of at least :math:`M`, the cost is strongly convex
    in the :math:`M`-norm, which bounds the suboptimality of any point by the duality gap at its constraint forces:
@@ -1650,11 +1765,11 @@ Recall that :math:`r` is the position residual, while :math:`J v` is the joint v
 the indexing notation refers to one component of the projected velocity vector. For friction loss and friction
 dimensions of elliptic cones, :math:`r \equiv 0` and therefore :math:`k=0`, so the reference acceleration reduces to
 pure damping: :math:`\ari = -b_i (J v)_i`. More detail is given in the :ref:`Friction<CSolverFriction>` section of the
-Modeling chapter. For the tangential rows of contacts whose geoms specify a
-:ref:`surface velocity<body-geom-surfacevel>`, the projected velocity :math:`(J v)_i` is biased by the relative
-velocity of the surface material, so that the reference acceleration drives the contact toward moving *with* the
-surface; this is how conveyor belts and turntables are implemented, and it is also the quantity reported in the
-contact rows of ``mjData.efc_vel``.
+Modeling chapter. For the tangential and torsional rows of contacts with nonzero
+:ref:`surface velocity<body-geom-surfacevel>` (stored per contact in ``mjContact.surfacevel``), the projected velocity
+:math:`(J v)_i` is biased by the relative velocity of the surface material, so that the reference acceleration drives
+the contact toward moving *with* the surface; this is how conveyor belts and turntables are implemented, and it is also
+the quantity reported in the contact rows of ``mjData.efc_vel``.
 
 .. _soAdhesion:
 
@@ -1677,6 +1792,11 @@ Adhesion
   the net contact force is independent of adhesion — resting penetration is unaffected — while a tensile branch of depth
   :math:`\delta` is added. Adhesive contacts remain active when separated within the :ref:`gap<body-geom-gap>` band and
   the biased reference acceleration continues to pull the geoms together across this distance.
+
+  In contrast to this cone-translation model for rigid contacts (which attracts across :at:`gap` even before contact),
+  :ref:`IPC flex adhesion<flex-contact-adhesion>` (under ``<contact ipc="true"/>``) adds a :math:`C^1` piecewise-quadratic
+  cohesive potential on the detachment zone beyond the rest standoff, gated by contact latching so approaching surfaces
+  exert no force at a distance until physical contact occurs.
 
 To summarize, the constraint behavior is determined by three per-constraint quantities: impedance :math:`0<d<1`, damping
 :math:`b > 0`, and stiffness :math:`k \geq 0`. These are computed from the :at:`solimp` and :at:`solref` attributes as
@@ -1740,7 +1860,8 @@ Collision detection
 
 Collision detection operates on geoms, which are geometric entities rigidly attached to the underlying bodies. The
 output of collision detection is the list of active contacts, defined as having contact distance smaller than their
-margin parameter. They are stored in the global array ``mjData.contact`` which is then used to construct the constraint
+margin parameter or, when :ref:`speculative contacts <coSpeculative>` are enabled, predicted to occur within the next
+timestep. They are stored in the global array ``mjData.contact`` which is then used to construct the constraint
 Jacobian and compute the constraint force. Below we explain how geom pairs are selected for collision checking, how
 collision checking is done, and how the parameters of the resulting contact are determined.
 
@@ -1779,8 +1900,9 @@ Filtering
       check. This is usually the case but there are exceptions (for example plane-plane collisions are not supported),
       and furthermore the user may override the default table of collision functions with NULL pointers, effectively
       disabling collisions between certain geom types.
-   2. A bounding sphere test is applied, taking into account the contact margin. If one of the geoms in the pair is a
-      plane, this becomes a plane-sphere test.
+   2. A bounding sphere test is applied, taking into account the contact margin (and the geoms' motion over the timestep
+      when :ref:`speculative<option-flag-speculative>` is enabled). If one of the geoms in the pair is a plane, this
+      becomes a plane-sphere test.
    3. The two geoms cannot belong to the same body. Furthermore, they cannot belong to a parent and a child body, unless
       the parent is the world body. The motivation is to avoid permanent contacts within bodies and joints. Note that if
       several bodies are welded together in the sense that there are no joints between them, they are treated as a
@@ -1865,7 +1987,26 @@ single-shot pipeline
   The single-shot pipeline is used in conjunction with the native CCD pipeline, i.e., when the
   :ref:`nativeccd<option-flag-nativeccd>` flag is enabled. As this pipeline is one-shot and most of the geom analysis
   is done at compilation time, there is very little performance overhead. Supported geoms are capsules, cylinders,
-  boxes, and meshes.
+  boxes, meshes, and height fields.
+
+.. _coSpeculative:
+
+Speculative contacts
+^^^^^^^^^^^^^^^^^^^^
+Fast-moving or thin objects can pass completely through each other within a single timestep without overlapping at the
+discrete evaluation points, an artifact known as *tunneling*. Enabling the :ref:`speculative<option-flag-speculative>`
+flag prevents tunneling by sweeping geoms along their pre-step linear and angular velocities over the timestep to detect
+upcoming collisions and adding speculative contacts before penetration occurs. Broadphase AABBs and the bounding-sphere
+filter are expanded to account for each fast geom's motion over the step, and narrowphase uses conservative advancement
+with GJK to find the normalized time of impact (TOI) :math:`t \in [0, 1]` along with a raycast between the :math:`t = 0`
+witness points to reject contacts occluded by intervening geometry. Speculative contacts are populated in
+``mjData.contact`` prior to surface contact with an effective ``dist`` obtained by inverting the reference acceleration
+equation :eq:`eq:aref` so that the constraint solver arrests :math:`(1 - t)` of the relative normal velocity and lands
+the geom on the contact surface at the end of the step (which means contact and touch sensors can trigger a step early).
+See the :doc:`Speculative contacts <speculative>` chapter for further details. This feature requires the
+:ref:`nativeccd<option-flag-nativeccd>` pipeline and supports planes, spheres, capsules, ellipsoids, cylinders, boxes,
+and convex meshes (as well as :ref:`multiccd<option-flag-multiccd>` for multi-point surface contacts); height fields,
+SDFs, and flexes are not supported.
 
 .. _coDistance:
 
@@ -1898,11 +2039,12 @@ height fields) are :ref:`Signed Distance Functions<exSDF>` (see documentation th
 `analytic SDFs <https://github.com/google-deepmind/mujoco/blob/main/plugin/sdf/README.md#gear>`__) can be efficient, but
 have other requirements and limitations.
 
-Open source mesh-decomposition tools like the `CoACD library <https://github.com/SarahWeiii/CoACD>`__ can be used
-outside MuJoCo to automate this process. Finally, all built-in collision functions can be replaced with custom
-callbacks. This can be used to incorporate a general-purpose "triangle soup" collision detector for example. However we
-do not recommend such an approach. Pre-processing the geometry and representing it as a union of convex geoms takes some
-work, but it pays off at runtime and yields both faster and more stable simulation.
+Open-source tools like `CoACD <https://github.com/SarahWeiii/CoACD>`__ (for general approximate mesh decomposition) and
+`mjfit <https://github.com/younghyopark/mjfit>`__ (for exact convex assemblies such as pegs and holes, threads, and
+gears) can be used outside MuJoCo to automate this process. Finally, all built-in collision functions can be replaced
+with custom callbacks. This can be used to incorporate a general-purpose "triangle soup" collision detector for example.
+However we do not recommend such an approach. Pre-processing the geometry and representing it as a union of convex geoms
+takes some work, but it pays off at runtime and yields both faster and more stable simulation.
 
 .. _coPairwise:
 
@@ -1975,7 +2117,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
      - | HFieldCCD
        | :ref:`mjMAXCONPAIR <glNumericEngine>`
      - | HFieldSDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Sphere
      - | primitive
        | **1**
@@ -1990,7 +2132,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
      - | CCD
        | **1**
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Capsule
      -
      - | primitive
@@ -2020,7 +2162,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
          </div>
 
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Ellipsoid
      -
      -
@@ -2033,7 +2175,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
      - | CCD
        | **1**
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Cylinder
      -
      -
@@ -2069,7 +2211,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
          </div>
 
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Box
      -
      -
@@ -2088,7 +2230,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
          </div>
 
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Mesh
      -
      -
@@ -2106,7 +2248,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
          </div>
 
      - | MeshSDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - SDF
      -
      -
@@ -2115,7 +2257,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
      -
      -
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
 
 .. raw:: html
 

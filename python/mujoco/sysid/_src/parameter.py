@@ -144,13 +144,17 @@ class Parameter:
   ) -> None:
     """Shift values within ``at_bound_tol * (hi - lo)`` of a bound to
     ``lo + fraction*(hi-lo)`` (or symmetric for the upper bound). Interior
-    components are unchanged."""
+    components and components with an infinite bound are unchanged."""
     lo, hi = self.get_bounds()
+    finite = np.isfinite(lo) & np.isfinite(hi)
+    # Keep unused arithmetic finite for components with infinite bounds.
+    lo = np.where(finite, lo, 0)
+    hi = np.where(finite, hi, 0)
     rng = hi - lo
     safe_rng = np.where(rng > 0, rng, 1.0)
     v = self.as_vector().copy()
-    at_lo = (v - lo) <= at_bound_tol * safe_rng
-    at_hi = (hi - v) <= at_bound_tol * safe_rng
+    at_lo = finite & ((v - lo) <= at_bound_tol * safe_rng)
+    at_hi = finite & ((hi - v) <= at_bound_tol * safe_rng)
     v = np.where(at_lo, lo + fraction * rng, v)
     v = np.where(at_hi, hi - fraction * rng, v)
     self.update_from_vector(v)
@@ -208,6 +212,7 @@ class Parameter:
     self.max_value = np.array(state["max_value"])
     self.value = np.array(state["value"])
     self.frozen = state["frozen"]
+    self.modifier = None
 
   # Override default deepycopy so lambda references get copied
   def __deepcopy__(self, memo):
@@ -336,6 +341,8 @@ class ParameterDict:
   def load_from_disk(cls, path: str | pathlib.Path) -> "ParameterDict":
     """Load parameter dictionary from disk (schema and data).
 
+    Modifier callbacks are not serialized and must be reassigned after loading.
+
     Args:
       path: Path to the saved data.
 
@@ -392,7 +399,7 @@ class ParameterDict:
     """
     for param in self.parameters.values():
       if not param.frozen:
-        param.value = param.sample(rng)
+        param.update_from_vector(param.sample(rng))
 
   def compare_parameters(
       self,

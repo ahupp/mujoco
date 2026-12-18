@@ -142,6 +142,60 @@ class MinimizeTest(absltest.TestCase):
           check_derivatives=True,
       )
 
+  def test_check_derivatives_rejects_nonfinite(self) -> None:
+    for value in (np.nan, np.inf, -np.inf):
+      with self.subTest(value=value):
+        # Nonfinite user-provided Jacobian.
+        def jacobian(x, r):
+          del x, r  # Unused.
+          return np.array([[value]])
+
+        out = io.StringIO()
+        with np.errstate(all='ignore'):
+          with self.assertRaisesRegex(ValueError, 'User-provided Jacobian'):
+            minimize.least_squares(
+                np.array([1.0]),
+                lambda x: x - 3.0,
+                jacobian=jacobian,
+                check_derivatives=True,
+                output=out,
+            )
+        self.assertNotIn('matches', out.getvalue())
+
+        # Nonfinite finite-difference Jacobian.
+        def residual(x):
+          r = x.copy()
+          r[1] = value
+          return r
+
+        out = io.StringIO()
+        with np.errstate(all='ignore'):
+          with self.assertRaisesRegex(ValueError, 'Finite-difference Jacobian'):
+            minimize.check_jacobian(
+                residual,
+                np.array([[1.0], [2.0]]),
+                np.array([[1.0], [2.0]]),
+                np.eye(2),
+                np.float64(1e-6),
+                0,
+                output=out,
+            )
+        self.assertNotIn('matches', out.getvalue())
+
+        # Nonfinite norm Hessian.
+        class NonfiniteHess(minimize.Norm):
+
+          def value(self, r):
+            return (r.T @ r).item() / 2
+
+          def grad_hess(self, r, proj):
+            return proj.T @ r, np.full((r.size, r.size), value)
+
+        with self.assertRaisesRegex(ValueError, 'norm Hessian must contain'):
+          minimize.check_norm(
+              np.array([[1.0], [2.0]]), NonfiniteHess(), np.float64(1e-6)
+          )
+
   def test_max_iter(self) -> None:
     dim = 20  # High-D Rosenbrock
 
@@ -202,6 +256,18 @@ class MinimizeTest(absltest.TestCase):
           self.assertLess(grad[i], 0)
         else:
           self.assertAlmostEqual(grad[i].item(), 0, places=4)
+
+  def test_bounds_with_different_shapes(self) -> None:
+    # Compare the bounds after flattening them to avoid cross-coordinate
+    # comparisons caused by NumPy broadcasting.
+    target = np.array([[-1.0], [1.5]])
+    x, _ = minimize.least_squares(
+        np.zeros(2),
+        lambda x: x - target,
+        bounds=[np.array([[-2.0], [1.0]]), np.array([0.0, 2.0])],
+        verbose=minimize.Verbosity.SILENT,
+    )
+    np.testing.assert_allclose(x, target.ravel(), atol=1e-7)
 
   def test_bad_bounds(self) -> None:
     def residual(x):

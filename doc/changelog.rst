@@ -2,6 +2,1208 @@
 Changelog
 =========
 
+Version 4.2.0 (December 16, 2026)
+---------------------------------
+
+Significant new features
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. youtube:: bOz-b5bSbcM
+   :align: right
+   :width: 40%
+
+1. :commit:`d42b35249` :ref:`Spatial tendons<tendon-spatial>` now support :ref:`capstan friction<CCapstan>`, friction at
+   a bend that grows with the tension, so that a tendon over a site or around a geom can hold a load heavier than the
+   pull on its other end. Set :ref:`capstan<spatial-site-capstan>` on interior :ref:`sites<spatial-site>` or
+   :ref:`capstan<spatial-geom-capstan>` on wrapping :ref:`geoms<spatial-geom>` (spheres, cylinders, and wrapping-chain
+   idlers), and select the reference tension that the force of the tendon sets with
+   :ref:`tensionref<tendon-spatial-tensionref>` (:ref:`mjtTendonRef`). The frictional bends of a tendon form one
+   constraint block (:ref:`mjCNSTR_FRICTION_CAPSTAN<mjtConstraint>`) that keeps the tension ratio at every bend within
+   the Euler–Eytelwein bound, without adding state. :ref:`primalnoslip<option-flag-primalnoslip>` (see below) removes
+   the creep of holding bends, which the default :ref:`NoSlip<soNoSlip>` does not. Also available in MJX (without
+   :ref:`primalnoslip<option-flag-primalnoslip>`) and MuJoCo Warp. In the visualizer, tendons with capstan friction and
+   the default color are colored by tension. Example models are in
+   `model/tendon <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__ (:issue:`3005`). Below, a
+   frictional site (a), a wrapped cylinder (b), and the tensions on either side of two frictional bends (c).
+
+   .. image:: images/modeling/tendon_capstan_light.svg
+      :align: center
+      :width: 100%
+      :class: only-light
+
+   .. image:: images/modeling/tendon_capstan_dark.svg
+      :align: center
+      :width: 100%
+      :class: only-dark
+
+2. :commit:`c571a981a` Added the :ref:`primalnoslip<option-flag-primalnoslip>` enable flag
+   (:ref:`mjENBL_PRIMALNOSLIP<mjtEnableBit>`), which runs :ref:`NoSlip<soNoSlip>` inside the Newton and CG solvers
+   instead of as a dual PGS post-processing pass. This is faster, by 1.2x to 2.1x on the
+   `house of cards <https://github.com/google-deepmind/mujoco/tree/main/model/cards/>`__ and
+   `arch <https://github.com/google-deepmind/mujoco/tree/main/model/arch/>`__ example models, solves normal forces
+   together with friction, and under the ``discrete`` integrator uses the full metric, including coupled tendons,
+   actuators and flexes. The flag is off by default, since the default NoSlip is better at holding torsional and rolling
+   friction with small coefficients and soft ``frictionloss``; see :ref:`NoSlip<soNoSlip>` for details. Also available
+   in MuJoCo Warp, not in MJX.
+3. Expanded :ref:`IPC<flex-contact-ipc>` contact for :ref:`flexes<deformable-flex>` and graduated it out of
+   experimental status:
+
+   - **Per-flex opt-in, flex defaults, and flag deprecation** (:commit:`8dbcdbb83`, :commit:`d72950c8e`): Added
+     per-flex :ref:`ipc<flex-contact-ipc>` (``false`` / ``true``, default ``false``, ``mjModel.flex_ipc``,
+     ``mjsFlex.ipc``) on ``<flex><contact>`` and ``<flexcomp><contact>`` so IPC and standard constraint-solved flexes
+     can coexist in the same model, plus :ref:`default/flex<default-flex>` support (with ``class`` inheritance on
+     ``<flex>`` and ``<flexcomp>``, :ref:`mjs_addFlexDefault`, :ref:`mjs_makeFlexDefault`, and Python
+     ``MjsFlex.classname`` / ``default=`` on ``spec.add_flex`` and ``body.make_flex``; ``body.make_flex`` now defaults
+     ``radius``/``flatskin``/``elastic2d`` to ``None`` so ``radius`` inherits ``0.005`` from ``main`` and
+     ``flatskin=0`` disables auto flat shading on ``box``/``cylinder``/3D ``grid``). The model-wide
+     ``<flag ipc="enable"/>`` is now deprecated (emits a compile warning, overrides ``ipc="false"`` for backward
+     compatibility, and will be removed in a future release).
+
+     **Migration:** Remove ``<flag ipc="enable"/>`` from ``<option>`` and add ``<contact ipc="true"/>`` to each IPC
+     ``<flex>`` or ``<flexcomp>``, or set it once for the model via ``<default><flex><contact ipc="true"/></flex></default>``.
+
+   - **Interpolated 2D and 3D flexes** (:commit:`48eb5640`): ``dof="trilinear"`` (volume and shell) and
+     ``dof="quadratic"`` (volume) flexes now support intersection-free IPC contact and lagged Coulomb friction for
+     concave geometries without convex decomposition or SDFs (lattice nodes may ride static or slide-only articulated
+     bodies; e.g., ``model/flex/osfp.xml``, ``usbc.xml``, ``rj45.xml``, below).
+   - **1D rods and cables** (:commit:`2348b17f`): Positive-radius circular 1D flexes now support intersection-free IPC
+     contact (self, 1D--1D, 1D--2D cloth, and static geoms), coupling sliding friction into 1D DER rod twist DOFs
+     (``model/flex/knot.xml``).
+
+   .. image:: https://www.gstatic.com/mujoco/model/flex/tape_lift.webp
+      :align: right
+      :width: 33%
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/flex/tape_lift.xml
+
+   - **Adhesive contact** (:commit:`20a2a58c`): Added :ref:`adhesion<flex-contact-adhesion>` (``mjModel.flex_adhesion``,
+     peak stress in :math:`\text{N/m}^2`) and :ref:`adhesionside<flex-contact-adhesionside>` (``both``, ``pos``, ``neg``;
+     ``mjModel.flex_adhesionside``), reusing :ref:`gap<flex-contact-gap>` as detachment range. Supports flex--static-geom
+     and flex--flex adhesion with area-weighted fracture energy, shear cohesion, multiplier-gated latching in
+     ``mjData.flexvert_lambda``, and mixing with :ref:`geom/adhesion<body-geom-adhesion>`
+     (``model/flex/tape_peel.xml``, ``model/flex/tape_lift.xml``, right).
+   - **Static SDF geoms** (:commit:`a518318dd`): Static mesh-octree and analytic plugin :ref:`SDF<body-geom-type>`
+     geoms now participate in vertex-level IPC contact for ``dim >= 2`` flexes, enabling penetration-free contact with
+     smooth curved and concave obstacles (``model/flex/bowl_sdf.xml``; sharp ridges narrower than the flex mesh spacing
+     still require mesh refinement or ``rigid="true"`` flexes).
+
+   .. container:: custom-clear
+
+      .. raw:: html
+
+         <div style="clear: both;"></div>
+
+   .. grid:: 1 3 3 3
+      :gutter: 2
+      :padding: 0
+      :margin: 2 0 0 0
+
+      .. grid-item::
+
+         .. image:: https://www.gstatic.com/mujoco/model/flex/osfp.webp
+            :width: 100%
+            :target: https://github.com/google-deepmind/mujoco/blob/main/model/flex/osfp.xml
+
+      .. grid-item::
+
+         .. image:: https://www.gstatic.com/mujoco/model/flex/usbc.webp
+            :width: 100%
+            :target: https://github.com/google-deepmind/mujoco/blob/main/model/flex/usbc.xml
+
+      .. grid-item::
+
+         .. image:: https://www.gstatic.com/mujoco/model/flex/rj45.webp
+            :width: 100%
+            :target: https://github.com/google-deepmind/mujoco/blob/main/model/flex/rj45.xml
+
+Performance
+^^^^^^^^^^^
+
+4. **Deformables and IPC:** ~2x faster across unchanged deformable models on x86-64 (~1.7x excluding ``flex_cloth_sdf``'s
+   7x unified-SDF gain), including ``plastic_clay`` (2.2x), ``flex_quadratic`` (1.9x), ``flex_bunny_trilinear`` (1.8x),
+   ``flex_curved_rods`` (1.3x), and 2D ``discrete`` ``CG`` cloth (``poncho`` 2.1x, ``poncho_edgeequality`` 2.3x,
+   ``bag`` 1.5x):
+
+   - **Discrete metric and solver:** Unified per-step metric assembly and stretch/plasticity evaluation
+     (:commit:`525f07ba`, :commit:`b1ce75be`, :commit:`ddc49808`, :commit:`2f101544`), deferred 1D/2D ``effChol``
+     reservation (:commit:`8b54e6e4`), skipped redundant ``qacc_smooth`` solves (:commit:`8f357dc3`, :commit:`aa1ce1fe`,
+     :commit:`64e3f331`), and preconditioned constrained rigid-body trees alongside flex DOFs in ``CG``
+     (:commit:`4ec3b859`).
+   - **Narrowphase, kinematics, and IPC:** Added analytic narrowphase for 3D (box--tetrahedron, :commit:`b1f9d221`),
+     2D (triangle--triangle, :commit:`8e6784d76`), and cross-flex 1D rod : 2D triangle / 3D tetrahedron
+     (:commit:`11f429446`) collisions in MuJoCo and MuJoCo Warp (eliminating MuJoCo Warp ``CCD`` default-buffer
+     overflows, colliding box-section 1D rods with their rectangular cross-section against 2D/3D flexes, and emitting
+     multi-contact 1D--2D pairs); accelerated ``mju_mat2Rot`` with 3x3 Riemannian Newton steps (:commit:`110501b5`);
+     and optimized flex kinematics, BVH refits, contact setup, and IPC pruning and caching (:commit:`50b36b70`,
+     :commit:`5a2a0b9a`, :commit:`13790da2`, :commit:`7aef519d`, :commit:`77deeae4`, :commit:`64e8cf61`,
+     :commit:`73a565f6`, :commit:`9febe7c1`).
+
+5. **General CPU simulation and release builds:** ~1.09x faster across non-deformable models on x86-64, with larger gains
+   on raycasting (2x--8x), sleeping scenes (1.7x on ``sleep_100_humanoids``), ``noslip`` (1.4x on ``boxpile_noslip4``),
+   and musculoskeletal tendons (1.4x on ``ms_human_700_full``), plus an additional ~6% on pre-built Linux and ~8% on
+   macOS releases from Clang IR PGO:
+
+   - **Release builds and toolchain:** Enabled Clang IR PGO on Linux and macOS releases with optional CMake PGO flags
+     (:commit:`0b8a6c94`), linked ``libmujoco.so`` with ``-Wl,-Bsymbolic-functions`` (:commit:`e7e04d00`) and GCC
+     ``-fno-semantic-interposition`` (:commit:`f68ca00a`, :commit:`95adb65a`) while stripping unneeded local symbols,
+     propagated math/AVX flags to ``ccd``/``qhull``/plugins (:commit:`fac9a2e4`), and added Bazel AVX/LTO presets
+     (:commit:`0868839f`).
+   - **Solver and SIMD:** Vectorized primal Hessian (:commit:`e1df55ed`), ``PrimalUpdateGrad``/CG (:commit:`8456d7b4`),
+     and PGS Nesterov loops (:commit:`dc610028`, :commit:`af385ac5`); widened tiled dense BLAS to ``nc <= 256``
+     (:commit:`019de362`); sped up sparse Cholesky (:commit:`5fb37f52`) and fluid-drag :math:`LDL^T`
+     (:commit:`ef27a4ab`); and removed implicit ``double`` promotions in ``mjUSESINGLE`` (:commit:`90ac26d4`).
+   - **Collision, raycasting, tendons, and sleep:** Added 4-wide SoA convex hull edge blocks to :ref:`mjModel`
+     (``nmeshhullvert``, ``nmeshhullblk``, ``mesh_hullvertadr``, ``mesh_hullblk``, ``mesh_hulledge_vert``,
+     ``mesh_hulledge_id``, meshes >= 10 vertices; :commit:`6c84be2e`); sped up capsule/sphere--box colliders
+     (:commit:`4c778612`); accelerated :ref:`mj_multiRay` (:commit:`5196158d`), :ref:`mj_rayHfield` (:commit:`d90f22c5`),
+     and :ref:`mj_rayMesh` (:commit:`e8683c72`); computed tendon Jacobians via direct sparse walks (:commit:`ce07c881`,
+     :commit:`44a439fc`); skipped sleeping bodies in broadphase and inlined sleep-state paths (:commit:`7ad0d75d`,
+     :commit:`c2975e2f`); pruned dead plane/SDF flex BVH traversals (:commit:`176fe909`); and gated island thread
+     dispatch by work size (:commit:`5d0a3cc1`).
+
+General
+^^^^^^^
+6. :commit:`6974a4e75` Dropped Intel (``x86_64``) and ``universal2`` support from pre-built macOS releases and nightly
+   Python wheels; macOS binaries now target Apple Silicon (``arm64``) only (``mujoco-<version>-macos-arm64.dmg``).
+7. Improved CMake and release packaging: shipped relocatable ``lib/cmake/mujoco/`` (Linux/Windows) and
+   ``lib/pkgconfig/mujoco.pc`` (Linux) in binary releases (:commit:`ef47d9ff`); removed ``mujoco::libmujoco_simulate``
+   from the ``mujoco`` CMake export and guarded ``mujocoConfig.cmake`` on ``mujoco::mujoco`` (:commit:`2673548a`); and
+   decoupled standalone ``sample/`` and ``simulate/`` CMake builds for out-of-tree use, removing ``sample/cmake`` and
+   ``simulate/cmake`` (:commit:`b1d10295`).
+8. :commit:`15af03386` Added ``cmake/populate_dep_cache.py`` to populate a local ``MUJOCO_CMAKE_DEP_CACHE`` archive for
+   offline CMake builds, and documented :ref:`offline builds and CLI dependency overrides <inBuildOffline>`.
+
+Engine
+^^^^^^
+
+.. admonition:: Breaking API changes
+   :class: attention
+
+   9. :commit:`8f357dc3f` Under the :ref:`discrete<geIntegration>` integrator with ``Newton`` or ``CG``,
+      :ref:`mj_forward` and :ref:`mj_step` now zero ``mjData.qacc_smooth`` and ``mjData.efc_b`` on constrained steps
+      when :ref:`Warmstart<soWarmstart>` conditions hold (previously always computed).
+
+      **Migration:** Call :ref:`mj_fwdAcceleration` after :ref:`mj_forward` if ``qacc_smooth`` is needed; compute
+      ``efc_b`` as ``J * qacc_smooth - efc_aref`` (e.g., via :ref:`mj_mulJacVec`).
+
+10. :commit:`8d5d3859c` Unified SDF, Mesh-SDF, and (in C) Flex-SDF narrowphase into a two-phase surface-seeded algorithm
+    in MuJoCo and MuJoCo Warp, with optional polish via :ref:`opt.sdf_iterations<option-sdf_iterations>` (``0`` skips
+    polish), BVH-backed closest points for meshes, and removal of the legacy ``SdfVisualizer``. Deprecated
+    :ref:`opt.sdf_initpoints<option-sdf_initpoints>` (now ignored; all SDF pairs cap at ``mjMAXCONPAIR``), scheduled for
+    future removal.
+
+    **Migration:** Remove ``sdf_initpoints`` from ``<option>``; no replacement is required.
+11. :commit:`6c95a0eae` Added :ref:`multiccd<coMultiCCD>` support for :ref:`height field<asset-hfield>` prisms in the
+    native CCD pipeline (up to 4 contacts per prism for boxes, meshes, and cylinders; up to 2 for capsules).
+12. :commit:`4801ad526` Improved :ref:`height field<asset-hfield>` collision in the native CCD pipeline by projecting
+    internal prism cut-wall and concave-seam hits onto exterior faces, filtering coplanar-seam leans, and deduplicating
+    coincident contacts across adjacent prisms. This eliminates phantom internal-wall normals and duplicate seam
+    contacts, and changes contact sets on existing heightfield models.
+13. :commit:`f991b4324` Added site support (:at:`site1` / :at:`site2`, :ref:`mjOBJ_SITE<mjtObj>`) to the
+    :ref:`distance<sensor-distance>`, :ref:`normal<sensor-normal>`, and :ref:`fromto<sensor-fromto>`
+    :ref:`collision sensors<collision-sensors>`.
+
+Compiler
+^^^^^^^^
+14. Improved compile diagnostics for :ref:`tendon<tendon-spatial-armature>` and
+    :ref:`actuator<actuator-general-armature>` armature: cross-branch armature now warns that cross-branch inertia
+    coupling is unmodeled, and nonzero actuator armature on a geom-wrapping spatial tendon now raises a named compile
+    error (:commit:`d6f805fc`).
+15. :commit:`85634105d` Added ``needhull`` to :ref:`mjsMesh` (mirroring ``needsdf``) so :ref:`mjSpec` callers can
+    request convex hull compilation (``mjModel.mesh_graph``) without a collision geom or changing ``inertia``.
+16. :commit:`9feda8766` The compiler now warns about sliver triangles (below ~1 degree) in stretching 2D
+    :ref:`flexes<deformable-flex>`, whose stiffness is ill-conditioned in single precision.
+
+Deformables
+^^^^^^^^^^^
+.. admonition:: Breaking API changes
+   :class: attention
+
+   17. :commit:`676e46d2e` Removed the experimental passive flex contact option (``<contact passive="true"/>``,
+       ``mjsFlex.passive``, ``mjModel.flex_passive``, ``mjContact.exclude == 4``, and MuJoCo Warp ``flex_passive`` /
+       ``ContactType.PASSIVE``).
+
+       **Migration:** Remove ``passive`` from flex ``<contact>`` elements and references to ``flex_passive`` /
+       ``mjsFlex.passive``. Use constraint-solved contacts (tuning :ref:`solref<flex-contact-solref>` /
+       :ref:`solimp<flex-contact-solimp>`) or :ref:`IPC<flex-contact-ipc>`.
+
+   18. :commit:`ebe34840e` ``dof="quadratic"`` and ``equality="strain"`` (:ref:`mjEQ_FLEXSTRAIN<mjtEq>`) are no longer
+       supported with :ref:`elastic2d<flex-elasticity-elastic2d>` on interpolated shell flexes, and ``mjMAXFLEXINTERPW``
+       was reduced from 98 to 27 (interpolated shells now use shrink-wrapped linear cages instead of Coons TFI).
+
+       **Migration:** Use ``dof="trilinear"`` with finer :ref:`cellcount<body-flexcomp-cellcount>`, and replace
+       ``elastic2d="bend"`` + ``<edge equality="strain"/>`` with ``elastic2d="both"``.
+
+   19. :commit:`253333bb1` Changed ``mjModel.flex_bending`` for non-interpolated 2D flexes from ``17 * flex_edgenum[f]``
+       (Cubic Shells) to ``flex_edgenum[f] + 6 * flex_elemnum[f]``: one rest dihedral angle
+       :math:`\theta_{0,e} \in [-\pi, \pi]` per edge followed by the upper triangle of the :math:`3 \times 3`
+       area-weighted :math:`CR_1` bending matrix per triangle (indexed by ``flex_elemedge``). Bending plastic states in
+       ``mjData.plastic`` now store wrapped dihedral-angle offsets in radians.
+
+       **Migration:** Update direct ``mjModel.flex_bending`` access (``dim == 2``, ``flex_interp == 0``) to the new
+       layout and interpret 2D bending entries in ``mjData.plastic`` as radians.
+
+   20. :commit:`525f07ba5` Removed compile-time constant bending factor fields from ``mjModel`` (``nefm0dof``,
+       ``nefm0L``, ``efm0_dofid``, ``efm0_L_rownnz``, ``efm0_L_rowadr``, ``efm0_L_colind``, ``efm0_L``) and MuJoCo Warp;
+       bending-only 2D flexes under ``discrete`` now assemble into ``efm_K`` under both ``Newton`` and ``CG``.
+
+       **Migration:** Replace reads of ``mjModel.efm0_*`` / ``nefm0*`` with ``mjData.efm_K_*``.
+
+21. :commit:`253333bb1` 2D flex bending now uses area-weighted Crouzeix-Raviart (:math:`CR_1`) discretization instead of
+    Cubic Shells in MuJoCo and MuJoCo Warp, fixing diagonal anisotropy (up to 2.8x), missing Poisson anticlastic
+    coupling, nonzero rest forces and indefinite stiffness on curved meshes, rigid-rotation damping, and plasticity
+    clipping near :math:`\pm 1.3` rad. Existing 2D flex models will change behavior.
+22. :commit:`ebe34840e` Replaced box-lattice TFI for interpolated shells (``dof="trilinear"`` with
+    :ref:`elastic2d<flex-elasticity-elastic2d>` != ``none``) with a shrink-wrapped triangulated shell cage in MuJoCo and
+    MuJoCo Warp (adding ``nflexcagevert``, ``flex_cagevertadr``, ``flex_cagediag``, ``flex_vertnode``,
+    ``flex_vertweight`` on :ref:`mjModel`), sharing ``dof="full"`` membrane, :math:`CR_1` bending, and :at:`yield`
+    plasticity (1.1x--1.5x faster and eliminating 10x--1000x+ curved-shell compliance errors). Existing interpolated
+    shell models can change behavior.
+23. :commit:`0fd1b03cd` Added elasto-plastic bending and torsion for 1D :ref:`flexes<deformable-flex>` via
+    :ref:`yield<flex-elasticity-yield>` in MuJoCo and MuJoCo Warp: von Mises radial return across principal curvatures
+    and Saint-Venant torsion for circular and ``section="box"`` open DER chains, plus curvature and dihedral torsion
+    plasticity for non-DER rods, stored in ``mjData.plastic``.
+24. :commit:`2b73037f7` :ref:`shear<flex-elasticity-shear>` now sets the in-plane shear modulus of stretching 2D
+    :ref:`flexes<deformable-flex>` (including interpolated ones), making membranes orthotropic along texture coordinates
+    or the interpolation grid. Previously ignored; existing models setting :at:`shear` can change behavior or require
+    texture coordinates.
+25. Deduplicated equivalent flex contacts in MuJoCo and MuJoCo Warp: post-narrowphase deduplication merges aligned
+    adjacent-element contacts (including stacked coplanar cloths; :commit:`385bd8a5`), and capsule--2D-flex collision
+    assigns each shared interior edge to its first ``flex_edgeflap`` triangle to remove popping (:commit:`779336de`).
+    Removing duplicates softens contacts toward ``solref`` / ``solimp``, so tightly tuned flex models may change behavior.
+26. :commit:`f0df624b0` :ref:`mj_energyPos` (and :ref:`e_potential<sensor-e_potential>`) now includes bending and twist
+    elastic energy for 1D :ref:`flexes<deformable-flex>` in CPU MuJoCo and MuJoCo Warp (previously edge-stretch only).
+27. :commit:`4dcb7e937` Added rest-state surface quadrature weights ``mjModel.flexvert_weight0`` and
+    ``mjModel.flexelem_weight0`` computed in :ref:`mj_setConst`.
+
+Rendering
+^^^^^^^^^
+28. :commit:`b44ca7de7` Added Kannala-Brandt :ref:`fisheye<body-camera-projection>` camera projection
+    :ref:`distortion<body-camera-distortion>` to the :doc:`MuJoCo Warp <mjwarp/index>`
+    :ref:`batch renderer <mjwBatchRendering>`.
+
+    .. image:: images/mjwarp/fisheye.png
+       :align: center
+       :width: 100%
+
+29. Made ``mujoco_filament`` usable standalone: desktop CMake builds and releases now ship it as a shared library with
+    ``MJRFAPI`` exports in ``mjrfilament.h`` (define ``MJRF_STATIC`` for static linking; :commit:`68004e2b`), and
+    :ref:`mjrf_createContext` auto-registers a built-in ``filament:`` :ref:`resource provider<exProvider>` when none is
+    registered (:commit:`f953e5ba`).
+30. :commit:`a10c1a5a0` Filament now renders each :ref:`height field<asset-hfield>` cell with the same two triangles
+    used for collision (previously added a center vertex).
+31. :commit:`3e7fec80c` Fixed Filament box mirrors reflecting and clipping at the box center instead of its front face,
+    and hid geoms entirely behind the mirror.
+
+Studio
+^^^^^^
+32. :commit:`f52d61408` Hot reload on model save now preserves simulation state when the state layout is unchanged
+    (initial-value edits still apply at the initial state). Reload and ``ViewerHandle.reload()`` still reset unless
+    ``keep_state=True``.
+33. :commit:`a9a70fe88` Added app-hosted GUI support (``plugin.HostedGui``, ``plugin.GuiShapeHint``,
+    ``submit_hosted_gui``, ``messages.HostGuiEvent``, ``viewer.gui_host``) to the Python Studio plugin API;
+    ``studio_app.App`` docks panels by shape hint, respects saved ``.ini`` layouts, and lists them in a ``Plugins``
+    menu.
+34. :commit:`417563a7c` Expanded the Studio console UI with text/topic filtering, line wrapping, auto-scroll control,
+    and warning/error navigation.
+35. :commit:`d713558e4` Added ``messages.ReloadStatusEvent`` and ``ViewerHandle.request_stop`` for external tools
+    running Studio in the background.
+
+Python bindings
+^^^^^^^^^^^^^^^
+36. :commit:`f1f21ffcb` Decoupled ``mujoco._render_filament`` from ``mujoco.studio._studio`` into a standalone extension
+    linked against ``libmujoco_filament``, so importing ``mujoco.mjrf`` or ``mujoco.rendering.filament`` no longer loads
+    Studio or SDL2.
+
+OpenUSD
+^^^^^^^
+37. Added :doc:`mjcPhysics <OpenUSD/mjcPhysics>` ``MjcCameraAPI`` (resolution, output types, tracking, IPD, projection
+    override, distortion; :commit:`19174080`) and updated the USD decoder to import ``UsdGeomCamera`` prims with aperture
+    offsets and ``MjcCameraAPI`` attributes (:commit:`c7bcb9d5`).
+38. :commit:`a6a603c3b` ``LayerSink`` now preserves authored body scales via ``xformOp:scale:mujoco`` and handles
+    non-uniformly scaled or sheared ancestors via ``xformOp:transform:mujocoParentInv`` (previously dropped body scales
+    and sheared rotating bodies).
+
+Models
+^^^^^^
+39. Added :ref:`IPC<flex-contact-ipc>` deformable examples: 1:1 hardware-scale connectors (``osfp.xml``, ``usbc.xml``,
+    ``rj45.xml``; :commit:`f94a7088`), 1D knot tying (``knot.xml``; :commit:`2348b17f`), and adhesive tape
+    (``tape_peel.xml``, ``tape_lift.xml``; :commit:`20a2a58c`) under ``model/flex/``.
+40. Enabled :ref:`primalnoslip<option-flag-primalnoslip>` in
+    `model/cards <https://github.com/google-deepmind/mujoco/tree/main/model/cards/>`__ and
+    `model/arch <https://github.com/google-deepmind/mujoco/tree/main/model/arch/>`__ (:commit:`c571a981`), and switched
+    ``model/flex/poncho*.xml`` to ``CG`` (:commit:`90953901`).
+41. :commit:`d42b35249` Added capstan-friction tendon examples in
+    `model/tendon <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__ (``capstan_drum.xml``,
+    ``capstan_scales.xml``, ``capstan_sites.xml``, ``capstan_turns.xml``, ``capstan_wrap.xml``).
+
+Bug fixes
+^^^^^^^^^
+42. :commit:`5a4880ce3` Fixed the ``implicit`` and ``implicitfast`` :ref:`integrators<geIntegrators>` integrating
+    cross-branch tendon and actuator velocity forces partly implicitly, which created spurious inertia and instability;
+    they are now integrated explicitly, as documented (models near the explicit stability limit may need more armature,
+    a smaller timestep, or ``discrete``; MJX is unchanged).
+43. :commit:`1721d8e87` Restored loading of models with per-geom or per-flex :ref:`solmix<body-geom-solmix>` (removed in
+    4.1.0); the attribute is accepted, ignored, not saved, and scheduled for future removal.
+44. :commit:`1392a6ad4` Fixed numerical inaccuracies and reversed EPA normals in :ref:`nativeccd<option-flag-nativeccd>`
+    convex collision detection (:issue:`3914`), especially in single precision (``mjUSESINGLE``).
+45. :commit:`1d0eae729` Fixed capsule edge recovery and edge--face alignment in :ref:`nativeccd<option-flag-nativeccd>`
+    multicontact (also in MuJoCo Warp). Previously, deeply penetrating capsules could inherit lateral witness offsets
+    producing spurious axial torque, and overhanging capsules or edges could snap to nearly perpendicular faces.
+46. :commit:`dc73e1bab` Fixed mesh collisions collapsing to one contact on convex hull vertices interior to merged
+    nearly-coplanar faces (letting flat objects rock and drift): interior vertices now map to their merged polygon
+    (``mesh_polymap``) and support queries substitute the deepest outline vertex (shrinking the collision hull by up to
+    ~0.5% of face width; also in MuJoCo Warp).
+47. :commit:`e96607583` Fixed the elliptic cone friction solver in PGS and :ref:`noslip<option-noslip_iterations>`
+    returning forces far outside the cone for badly scaled contacts (e.g., :at:`condim` 6 with small rolling friction)
+    via a better-conditioned Newton step and relative tolerance.
+48. :commit:`30ab43a63` Fixed contact :ref:`override<option-flag-override>` dropping per-geom/flex :at:`gap` in SAP
+    broadphase and body BVH midphase, falling back to per-geom margins when :ref:`o_margin<option-o_margin>` is 0, and
+    leaving non-zero margin/gap on flex self-collision.
+49. :commit:`d00092529` Fixed box collision against 2D :ref:`flexes<deformable-flex>` missing edge--edge contacts,
+    flipping normals on piercing boxes, and emitting phantom vertex contacts near box edges; boxes now get a multi-point
+    contact patch (existing models can change behavior).
+50. :commit:`1cd768ce6` Fixed contact stiffness spikes on quadratic interpolated :ref:`flexes<deformable-flex>`
+    (:ref:`flexcomp/dof<body-flexcomp-dof>` ``"quadratic"``) and shrink-wrapped shell cages
+    (``mjModel.flex_interp < 0``, including MuJoCo Warp) when positive-weight nodes are pinned. Approximate contact
+    ``mjData.efc_diagA`` now squares shape weights instead of summing them linearly (previously negative weights could
+    cancel ``efc_diagA`` near zero and spike ``efc_D``). Existing ``dof="quadratic"`` and shell-cage models can change
+    behavior.
+51. :commit:`6c5d58cf9` Fixed NaN accelerations and a spurious ill-conditioning warning under ``discrete`` with
+    :ref:`tolerance<option-tolerance>` set to 0.
+52. :commit:`39d2eb2a9` Fixed :ref:`actuatorgravcomp<body-joint-actuatorgravcomp>` being dropped in models without
+    actuators.
+53. :commit:`39d2eb2a9` Fixed :ref:`e_kinetic<sensor-e_kinetic>` with ``<flag energy="enable"/>`` returning the previous
+    :ref:`mj_forward` / :ref:`mj_inverse` step's kinetic energy.
+54. :commit:`aa8bd0379` Fixed sensor crashes: :ref:`tactile<sensor-tactile>` on pluginless SDF geoms (now uses the mesh
+    octree) or height fields (now skipped), and :ref:`touch<sensor-touch>` on mesh sites.
+55. Fixed raycasting misses and mismatches: :ref:`mj_multiRay` now matches :ref:`mj_ray` exactly, fixing pole
+    singularities and offset visual-geom culling (:commit:`5196158d`); :ref:`mj_rayHfield` no longer misses grazing
+    single-precision rays at ``z=0`` / ``z=size[2]`` (:commit:`d90f22c5`); and :ref:`mj_rayMesh` no longer misses grazing
+    rays when ``float``-narrowed vertices protrude outside double-precision BVH bounds (:commit:`e8683c72`).
+56. :commit:`4421b7005` Fixed :ref:`mesh<asset-mesh>` asset cache key collisions across differing mesh attributes
+    (:at:`scale`, :at:`refpos`, :at:`refquat`, :at:`inertia`, :at:`smoothnormal`, :at:`maxhullvert`, or inline
+    overrides) and persisted SDF octrees computed on cache hits.
+57. Fixed spatial tendon edge cases: wrap-side flips when a :ref:`side site<spatial-geom-sidesite>` of a
+    :ref:`wrapping chain<CWrapChain>` or :ref:`spool<CSpool>` lies on the line through neighboring cylinder centers (now
+    warned at compile time; :commit:`d9d0b88b`), and zero-length :ref:`armature<tendon-spatial-armature>` bias forces in
+    dense mode, MJX, and MuJoCo Warp to match sparse mode (:commit:`d6f805fc`).
+58. Fixed flex compilation and scaling bugs: 1D :ref:`shear<flex-elasticity-shear>` now scales with
+    :ref:`young<flex-elasticity-young>` in a scaled :ref:`frame<frame-scale>` (:commit:`2b73037f`), single-body
+    interpolated :ref:`flexes<deformable-flex>` no longer crash on compile, and moving rigid flexes with edge
+    stiffness/damping no longer fail with ``flexedge_J_rownnz too small`` (:commit:`b965ed6c`).
+59. :commit:`4871b52db` Fixed a crash and wrong results in :ref:`mju_QP` when a constraint multiplier exceeded ``1e30``.
+60. :commit:`57f45c39a` Fixed :ref:`mujoco.sysid <PySysid>` ignoring ``TimeSeries.signal_mapping`` for control signals
+    during rollout; named control columns are now reordered to match the model's actuator order (raising ``ValueError``
+    on missing or invalid mappings). Previously, control columns were applied in raw array order regardless of their
+    names. Contribution by :github:user:`Afloat16`.
+
+Version 4.1.0 (December 1, 2026)
+--------------------------------
+
+Significant new features
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+1. Substantially improved CPU stepping performance in both double and single precision, averaging ~1.4x faster on x86-64
+   and ARM64 across our benchmark suite, including ~1.3x (~1.6x ARM64) on Unitree G1 with hands, ~2.1x on ALOHA, and
+   ~2.2x (~2.5x ARM64) on Shadow Hand. Continuous CPU performance across commits can be tracked at
+   `mjbench <https://mjbench.pages.dev/>`__ (maintained by :github:user:`kevinzakka`):
+
+   - **Portable SIMD infrastructure and vectorized kernels:** Added a 4-wide SIMD layer (``mjtNum4`` in
+     ``engine_simd.h``; :commit:`6a6595c`, :commit:`d4c37d5`) supporting AVX/FMA, ARM NEON, WebAssembly SIMD128, and a
+     scalar fallback across both double and single precision (``mjUSESINGLE``, :commit:`298d367`), replacing the legacy
+     double-precision AVX-only BLAS header (:commit:`e603d5f`). Vectorized hot kernels across dense and sparse linear
+     algebra (:commit:`c4b0610`, :commit:`17cb305`, :commit:`6f5bbec`, :commit:`596c94b`, :commit:`90c2ad5`), the primal
+     solver and constraint regularization (:commit:`6c9e627`, :commit:`9995525`, :commit:`ec0384c`), elliptic friction
+     cone updates (:commit:`dbf9a74`), flex contact Jacobian rotation (:commit:`d5f6b13`), and broadphase/dynamic BVH
+     bounding boxes (:commit:`186f4dc`, :commit:`d6bcc2a`).
+   - **Algorithmic and memory-layout optimizations:** Fused contact Jacobian construction and direct sparse CSR contact
+     assembly (:commit:`09b8ea2`, :commit:`09834d3`, :commit:`d7fda58`), supernode-accelerated sparse matrix squaring,
+     transposition, and matrix-vector products (:commit:`681731c`, :commit:`8148157`, :commit:`020335c`,
+     :commit:`fa6c9fb`), 2-column/4-row blocked Cholesky updates (:commit:`6054e3c`), dense elliptic Newton Hessian
+     folding and refactorization thresholds (:commit:`c6ac133`, :commit:`0c51e88`), single-island fast paths
+     (:commit:`61659cf`, :commit:`5e06cd0`), PGS sweeps and fused Nesterov updates (:commit:`72add57`), faster inertia
+     factorization and impedance assembly (:commit:`05b1ae4`, :commit:`5ad852a`), radix-sort broadphase with single-pass
+     projection frame (:commit:`2787bae`, :commit:`9742035`), cached relative-frame OBB tests and streamlined BVH
+     midphase traversal (:commit:`27ebada`), and warm-started convex mesh support queries and streamlined GJK simplex
+     projection (:commit:`6e384ac`, :commit:`7bd0173`).
+
+2. Extended :ref:`spatial tendon<tendon-spatial>` wrapping in MuJoCo, MJX, and MuJoCo Warp with closed-form multi-idler
+   chains and multi-turn spools:
+
+   - :commit:`fa79308f9` **Wrapping chains:** Consecutive cylinder :ref:`geoms<spatial-geom>` in the path of a
+     :ref:`spatial tendon<tendon-spatial>`, with no sites between them, model a tendon running over several idlers. The
+     tendon is the shortest path that passes each cylinder on the side of its side site, computed in closed form, and it
+     lifts off a cylinder and touches down again with continuous length and moment arm. The cylinders must have parallel
+     axes and side sites, and the compiler checks that the idlers stay in one plane. See
+     :ref:`Wrapping chains<CWrapChain>` and the
+     `idler elbow example <https://github.com/google-deepmind/mujoco/blob/main/model/tendon/idler_elbow.xml>`__. Below,
+     the idler elbow at three angles of the elbow and the role of the side sites.
+
+     .. image:: images/modeling/tendon_wrap_chain_light.svg
+        :align: center
+        :width: 100%
+        :class: only-light
+
+     .. image:: images/modeling/tendon_wrap_chain_dark.svg
+        :align: center
+        :width: 100%
+        :class: only-dark
+
+   - :commit:`a40c5690f` **Spools:** A cylinder :ref:`geom<spatial-geom>` in the path of a
+     :ref:`spatial tendon<tendon-spatial>` with the new :ref:`turns<spatial-geom-turns>` attribute is a drum on a hinge
+     joint that the tendon is anchored to and winds around by any number of turns. The number of turns follows from the
+     angle of the hinge, so the tendon can be reeled in, paid out completely and wound the other way without additional
+     state. Instead of a site, the drum can be followed by the idlers of a wrapping chain. See :ref:`Spools<CSpool>` and
+     the `winch example <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__. Added
+     :ref:`mjWRAP_SPOOL<mjtWrap>` and ``mjsWrap.turns``. Below, a drum at three angles of the hinge and a fairlead
+     displaced along the axis.
+
+     .. image:: images/modeling/tendon_spool_light.svg
+        :align: center
+        :width: 100%
+        :class: only-light
+
+     .. image:: images/modeling/tendon_spool_dark.svg
+        :align: center
+        :width: 100%
+        :class: only-dark
+
+3. :commit:`b32846bba` Added :ref:`mju_QP`, a dual active-set solver for dense convex quadratic programs with bounds and
+   two-sided linear constraints. Constraints can be soft: a soft constraint holds exactly up to a threshold on its
+   multiplier and then yields with a given compliance, so problems with soft constraints remain feasible. The solver can
+   be warmstarted from a previous active set. The Hessian can be singular or zero (a linear program).
+
+Engine
+^^^^^^
+
+.. admonition:: Breaking changes
+   :class: attention
+
+   4. :commit:`69798e647` :ref:`Cables<geCable>`, i.e. :ref:`spatial<tendon-spatial>` tendons with
+      :ref:`springlength<tendon-spatial-springlength>` ``"0 L"`` and ``L > 0``, now have a pull-only spring-damper.
+      Previously the spring acted only beyond ``L`` but the damper always acted, so a slack cable was dragged by its
+      damping and a taut one could push. Now the spring and damper combine into a smooth tension that is zero when
+      slack, never negative and at most three times the spring force. A cable with zero stiffness now applies no force,
+      including from its damping, and the compiler warns when such a cable is damped. Damped cables now also render as
+      catenaries when slack. All other tendons are unchanged. This applies to MJX and MuJoCo Warp as well.
+
+      **Migration:** To keep the previous behavior for lengths above a small :math:`\epsilon > 0`, set
+      :at:`springlength` to ``"eps L"`` (for example ``"1e-6 L"``; this disables catenary rendering and lets tensile
+      plasticity shift the lower bound along with ``L``). Otherwise, move slack damping to joints or a separate tendon.
+   5. :commit:`7842fd7ca` Removed the ``H`` field of :ref:`mjContact` and the ``flg_coneHessian`` parameter of
+      :ref:`mj_constraintUpdate`, as the Newton solver now computes closed-form elliptic cone factors directly without
+      materializing ``mjContact.H``. The size of :ref:`mjContact` was reduced from 608 to 320 bytes (from 328 to 184
+      bytes in single precision).
+
+      **Migration:** Remove uses of ``mjContact.H`` and drop the trailing ``flg_coneHessian`` argument when calling
+      :ref:`mj_constraintUpdate`.
+   6. :commit:`06d5f051c` Removed the per-geom/per-flex ``solmix`` attribute and the ``geom_solmix``/``flex_solmix``
+      model arrays, which weighted the arithmetic averaging of contact solver parameters. They were rarely used because
+      arithmetic averaging is poorly suited to combining solver parameters; removing them also frees the ``solmix`` name
+      for the new global :ref:`option/solmix<option-solmix>` attribute below.
+
+7. Added global contact-parameter mixing options on :ref:`option<option>` to control how equal-priority contacts
+   combine per-geom and per-flex parameters (see :ref:`Contact parameters <CContact>`):
+
+   - :commit:`188926bab` :ref:`fricmix<option-fricmix>` (``mjOption.fricmix``, :ref:`mjtFricMix`): selects the
+     pairwise friction mixing rule (``max``, ``geometric``, or ``min``; default ``max``).
+   - :commit:`49adf9709` :ref:`solmix<option-solmix>` (``mjOption.solmix``, :ref:`mjtSolMix`): selects how :at:`solref`
+     and :at:`solimp` are combined (``average`` or ``series``; default ``average``). The new ``series`` mode models two
+     compliant surfaces in series so softer surfaces dominate physically and smooth (``solimp[0] = 0``) contact onset is
+     preserved.
+
+8. :commit:`3e57ab8a6` Optimized :ref:`elliptic friction cone<soCones>` Hessians in the
+   :ref:`Newton solver<soAlgorithms>` using closed-form rank-``(dim - 1)`` factors (~5–30% faster elliptic Newton
+   solves). Thanks to :github:user:`adenzler-nvidia` for proposing the optimization in :doc:`MJWarp <mjwarp/index>` pull
+   request `1879 <https://github.com/google-deepmind/mujoco_warp/pull/1879>`__.
+9. :commit:`30c53c3d3` Optimized :ref:`spatial tendon<tendon-spatial>` Jacobian computation (:ref:`mj_tendon`) and
+   sparsity (``mjModel.ten_J_colind``) by stopping ancestor walks at the endpoints' lowest common ancestor, skipping
+   shared ancestor DOFs whose contributions cancel (~7–22% faster stepping on MyoSuite musculoskeletal models). Thanks
+   to :github:user:`kaibohex` for identifying the opportunity in :doc:`MJWarp <mjwarp/index>` issue
+   `1733 <https://github.com/google-deepmind/mujoco_warp/issues/1733>`__ and to :github:user:`vishalkotak` for the
+   implementation in :doc:`MJWarp <mjwarp/index>` pull request
+   `2014 <https://github.com/google-deepmind/mujoco_warp/pull/2014>`__.
+
+Deformables
+^^^^^^^^^^^
+10. :commit:`64959ac81` Passive interpolated :ref:`flexes<deformable-flex>` are no longer
+    reduced to ``mjMAXCONPAIR`` (50) contacts per geom via farthest-point selection, preventing contact-set churn and
+    resting jitter when more than 50 surface vertices touch a geom (solver cost remains independent of contact count via
+    aggregated contact CSR).
+11. :commit:`7b7fc90c6` Passive :ref:`flex<deformable-flex>` contacts now also handle
+    collisions with moving and mocap rigid bodies (previously only flex-flex, self-collision, and static-geometry pairs
+    took the passive path while moving-body pairs fell back to the constraint solver), scaling pair stiffness by the
+    minimum participating effective mass and excluding active passive-contact free bodies from the decoupled free-body
+    gyroscopic solve.
+12. :commit:`15c2f1183` Passive and :ref:`IPC<option-flag-ipc>`
+    :ref:`flex<deformable-flex>` contacts with :ref:`condim<flex-contact-condim>` 3 or higher now model isotropic lagged
+    Coulomb sliding friction using the pair's first :ref:`friction<flex-contact-friction>` coefficient (capped at the
+    viscous slip threshold ``1e-3`` m/s). Previously, both modes ignored ``condim`` and were always frictionless.
+    Existing models using passive or IPC flex contacts with ``condim >= 3`` (the default) now experience contact
+    friction; set ``condim="1"`` for frictionless behavior. In IPC mode, ``mjData.flexvert_lambda`` now stores the
+    barycentrically weighted sum of touching pair multipliers (previously the maximum across touching pairs).
+13. :commit:`1554e7d3d`, :commit:`5f99d0d25` Under the ``discrete`` :ref:`integrator<option-integrator>`, the
+    unconstrained smooth solve (``qacc_smooth``) now follows the selected :ref:`solver<option-solver>`: ``Newton``
+    solves :math:`(M + S)\,\dot{v}_{\text{smooth}} = f` directly by Cholesky (reusing the 3x3-block sparse factor on
+    covered 1D/2D flexes and general sparse/dense Cholesky otherwise), eliminating ``mjWARN_INERTIA`` under-convergence
+    on 3D passive contacts and speeding up stiff interpolated-flex mechanisms
+    (``model/flex/mechanisms/cantilever.xml`` ~3.3x faster). Under ``CG``, the smooth solve for 3D and interpolated
+    :ref:`flexes<deformable-flex>` uses symmetric Gauss-Seidel (Eisenstat) preconditioning instead of diagonal
+    preconditioning, reusing the assembled stiffness matrix in place with zero extra arena memory (cutting smooth-solve
+    iterations 2-3x and speeding up stepping by ~15% on ``model/plastic/clay.xml``, and up to ~1.9x on unconstrained 3D
+    tetrahedral meshes).
+14. :commit:`f9420c6da` Fixed effective-metric PCG stalls and spurious ``mjWARN_INERTIA`` warnings on 2D flexes with
+    passive contacts by including fully covered passive flex contacts in the sparse Cholesky preconditioner. Previously,
+    passive flex contacts were omitted from the preconditioner, causing the implicit solve to stall or under-converge on
+    stacked cloth scenes (2.1-2.7x faster on ``drape.xml``; existing models with passive flex contacts can change
+    trajectory due to the more accurate solve).
+15. :commit:`73327e000` Added ``mjModel.flex_cellempty`` (``nflexcell x 1``) and ``mjModel.flex_celladr``, flagging the
+    empty (pruned) cells of interpolated flexes. Points of an interpolated flex, such as contact points, are now
+    evaluated in their active cell: their natural cell, or the nearest non-empty cell if it is empty, consistently with
+    the vertex positions (``flex_vertcell``). Previously contact weights near pruned cells could weight the pinned nodes
+    of the empty cell.
+16. :commit:`630212fbb` Fixed capsule collision against 2D :ref:`flexes<deformable-flex>` missing contacts along the
+    capsule shaft (when crossing triangle edges, lying coplanar with a triangle, or piercing a triangle interior) and
+    fixed a NaN for zero-length capsules and degenerate triangles. Existing models with capsule--2D-flex contacts can
+    change behavior. ``mjModel.flex_edgeflap`` is now populated for all 2D flexes, not only those with bending, so that
+    interior shared edges do not generate opposing contacts. Code that used a valid flap to detect bending must check
+    ``mjModel.flex_bendingadr`` instead.
+
+Rendering
+^^^^^^^^^
+
+17. :commit:`d0def6e64` Added Kannala-Brandt fisheye projection and camera lens distortion coefficients:
+    :ref:`projection<body-camera-projection>` now supports ``fisheye`` via ``mjPROJ_FISHEYE``, and
+    :ref:`distortion<body-camera-distortion>` specifies up to ``mjNDISTCOEF`` = 8 coefficients for ``fisheye`` and
+    ``perspective`` cameras via ``mjsCamera.distortion`` and ``mjModel.cam_distortion``.
+
+.. admonition:: Breaking changes
+   :class: attention
+
+   18. :commit:`ca95109ec` Fixed some Filament-specific rendering options that were not working as intended. **These
+       changes will affect the way all models are rendered by the Filament renderer.**
+
+       - The principal fix was to interpret material RGBA color values as linear colors instead of sRGB colors. This
+         ensures that material colors defined in the model will match any texture colors also defined in the model. For
+         example, the following two materials now appear identical (whereas previously they would not):
+
+         .. code-block:: xml
+
+           <texture name="tex" rgb1="0.1 0.2 0.3" builtin="flat" />
+           <material texture="tex" />
+           <material rgba="0.1 0.2 0.3 1.0" />
+
+         Because the above change can affect any model, other long-standing issues with the default rendering settings
+         were fixed in the same release, so that their impact is concentrated in a single release.
+
+       - The tonal ranges for shadows, midtones, and highlights have been updated to a neutral weight. Previously, the
+         weights were incorrectly set to 1.0, resulting in oversaturated colors. As a result, scenes may now appear
+         darker and light intensities may need to be increased to compensate.
+
+       - The tone mapping and output color spaces for scenes without physical lights are now set to linear space
+         instead of sRGB. (Recall that scenes without physical lights are rendered using a fallback lighting model
+         :ref:`as described here<reFilamentFallbackLighting>`.) Before this change, you may have noticed that such
+         scenes appeared "washed out" when rendered with the filament renderer compared to the classic renderer. To
+         compensate for the darker scenes in these scenarios, the default intensity of the headlight and environment
+         light has also been adjusted.
+
+       - The quality levels of the ambient occlusion settings have been reduced to match filament's recommended
+         defaults. This change is less likely to be noticed visually and was included to improve performance.
+
+       **Migration:** Add the following to your model to revert back to previous defaults:
+
+       .. code-block:: xml
+
+          <custom>
+             <text name="filament.material.base_color_type" data="srgb" />
+             <text name="filament.cg.output_color_space"    data="srgb" />
+             <text name="filament.cg.tone_mapping"          data="pbr_neutral" />
+             <text name="filament.ao.quality"               data="ultra" />
+             <text name="filament.ao.low_pass_filter"       data="ultra" />
+             <text name="filament.ao.upsampling"            data="ultra" />
+             <numeric name="filament.cg.shadows"            data="1 1 1 1" />
+             <numeric name="filament.cg.midtones"           data="1 1 1 1" />
+             <numeric name="filament.cg.highlights"         data="1 1 1 1" />
+             <numeric name="filament.fallback.head_light_intensity" data="100000" />
+             <numeric name="filament.fallback.scene_light_intensity" data="80000" />
+             <numeric name="filament.fallback.environment_light_intensity" data="5000" />
+             <numeric name="filament.fallback.environment_light_diffuse_scale" data="1" />
+          </custom>
+
+       Note that the ``cg.output_color_space``, ``cg.tone_mapping``, and all the ``fallback`` settings are only needed for
+       scenes without physical lights.
+
+   19. :commit:`ed8323d45` Orthographic free and tracking cameras now derive their vertical view height from the camera
+       distance and :ref:`global/fovy<visual-global-fovy>` (matching the perspective view height at the lookat point)
+       and place the eye behind the model's bounding sphere so zooming scales the view without near-plane clipping.
+       Previously, ``global/fovy`` was used directly as a fixed view height in length units (45 by default), so zooming
+       had no visible effect and toggling orthographic made the view jump. Fixed orthographic cameras
+       (:ref:`camera/fovy<body-camera-fovy>`) are unchanged. In Studio and :ref:`simulate<saSimulate>`, the Free Camera
+       field-of-view control shows the vertical view height in length units while in orthographic mode, and editing it
+       changes the camera distance rather than ``global/fovy``. For these cameras :ref:`mjv_cameraFrustum` now returns a
+       vertical extent that depends on ``mjvCamera.distance``.
+
+       **Migration:** Models that set ``global/fovy`` to a length for an orthographic free camera now render zoomed in.
+       Set ``global/fovy`` back to an angle in degrees (the default is 45); the view height then follows the camera
+       distance.
+
+   20. :commit:`e11f9e4c0` Planar reflections in the Filament renderer are now energy conserving: diffuse base color is
+       attenuated by one minus the Fresnel reflection weight (dielectrics only; metals are unchanged), so a surface with
+       ``reflectance="1"`` is a pure mirror regardless of its base color. Previously, reflections were added on top of
+       the fully lit diffuse surface, washing out reflections on bright materials.
+
+21. :commit:`4019e053c` Added :ref:`mjGEOM_DISC<mjtGeom>` rendering-only geom type for flat double-sided discs and
+    annuli (``size = [r_out, r_in, 0]``).
+22. :commit:`2a860e53f` Added ``mjvOption.offset``, an offset added to simulation coordinates when rendering, so that
+    several simulations of one model can be drawn side by side.
+23. :commit:`77718b1fc` Added ``image_diffuse_scale`` to :ref:`mjrfLightParams` to control the diffuse colour of image
+    based lights.
+24. :commit:`6b907360c` Fixed Filament planar reflections leaking geometry behind or crossing the mirror plane by
+    clipping the reflection camera at the mirror plane with an oblique near-plane projection (:issue:`3902`).
+25. :commit:`3f8569e2b` Builtin textures with ``mark="cross"`` now draw a 2-pixel wide cross on even-sized textures so
+    that it is centered.
+
+Compiler
+^^^^^^^^
+26. :commit:`bbaec528d` Sequentially appending elements to an :ref:`mjSpec` body tree now runs in :math:`O(1)` instead
+    of rebuilding the model's tree lists, making procedural model construction up to ~250x faster.
+27. :commit:`50c5900d7` Added the :ref:`facetexcoord<asset-mesh-facetexcoord>` attribute to :ref:`mesh<asset-mesh>` and
+    updated XML saving to emit it when ``mjsMesh.userfacetexcoord`` is set. Previously, saving an inline textured mesh
+    with per-corner UVs dropped ``userfacetexcoord``, causing the saved XML to fail compilation or map UVs to the wrong
+    corners (:issue:`3931`, reported by :github:user:`andrewkaufman`).
+28. :commit:`da306ace5` :ref:`strippath<compiler-strippath>` no longer strips file names that match a registered
+    :ref:`resource provider<exProvider>`, such as ``package://`` URIs. These names are not filesystem paths, and the
+    compiler already treats them as absolute when combining them with :ref:`meshdir<compiler-meshdir>`.
+
+Plugins
+^^^^^^^
+29. :commit:`da306ace5` Added a first-party :ref:`resource provider<exProvider>` plugin, ``plugin/package_uri``, that
+    serves ROS-style ``package://`` URIs by locating packages through ``AMENT_PREFIX_PATH`` and ``ROS_PACKAGE_PATH``
+    without depending on ROS. It is not included in release packages: build it from source and load the resulting shared
+    library with :ref:`mj_loadPluginLibrary` before parsing a model, so that URDF and MJCF files can reference ROS
+    package assets unchanged. Contribution by :github:user:`noah-wardlow`.
+
+OpenUSD
+^^^^^^^
+30. :commit:`2f754ec82` The native C++ :doc:`OpenUSD exporter <OpenUSD/exporting>` and ``LayerSink`` now author
+    ``xformOp:translate`` (``double3``) and ``xformOp:orient`` (``quatd``) instead of ``xformOp:transform``
+    (``matrix4d``), avoiding shear artifacts when USD or external renderers interpolate between time samples.
+
+Models
+^^^^^^
+31. :commit:`9a1af89e6` Upgraded the `3x3x3 cube <https://github.com/google-deepmind/mujoco/tree/main/model/cube/>`__
+    example model with calibrated mass and inertia, flush outer collision hulls, and an internal drive and 90-degree
+    detent mechanism. Standalone defaults now use ``timestep="0.002"``, the ``discrete``
+    :ref:`integrator<option-integrator>`, ``cone="elliptic"``, and face motor ``ctrlrange="-0.45 0.45"`` (previously
+    ``timestep="0.01"``, ``integrator="implicitfast"``, and ``ctrlrange="-0.05 0.05"``; motor commands must now exceed
+    the ~0.17 N*m breakaway torque).
+
+Bug fixes
+^^^^^^^^^
+32. :commit:`36a33b4f4` Fixed a memory leak in ``mujoco-core`` (introduced in 4.0.0) where ``import mujoco`` without
+    ``glfw`` installed stored the ``ImportError`` in ``mujoco.rendering.classic.gl_context`` and kept every local
+    variable on the importing call stack alive for the life of the process (:issue:`3928`, reported by
+    :github:user:`adenzler-nvidia`).
+33. :commit:`026907613` Fixed capsule-box collisions when the capsule's centerline intersects the box, which could miss
+    the contact.
+34. :commit:`ce23b6e70` Fixed floating-point cancellation and non-orthogonal fallback frames in ``mju_makeFrame`` and
+    ``mjc_PlaneCylinder`` for plane-capsule and plane-cylinder contacts on tilted planes. Previously, axes parallel or
+    nearly parallel to a tilted plane normal could produce non-orthogonal or singular contact frames and inaccurate
+    contact depths (especially in single precision). Discovered via :doc:`MJWarp <mjwarp/index>` issue
+    `1949 <https://github.com/google-deepmind/mujoco_warp/issues/1949>`__ and pull requests
+    `1950 <https://github.com/google-deepmind/mujoco_warp/pull/1950>`__ (:github:user:`YannBerthelot`) and
+    `1989 <https://github.com/google-deepmind/mujoco_warp/pull/1989>`__ (:github:user:`etaoxing`).
+35. :commit:`82196b63e` Under the ``discrete`` :ref:`integrator<option-integrator>`, negative flex
+    :ref:`damping<flex-elasticity-damping>` is clamped to zero in the effective metric, like negative joint and tendon
+    damping, and its force is integrated explicitly. Previously it made the metric indefinite.
+36. :commit:`82196b63e` Under the ``discrete`` :ref:`integrator<option-integrator>`, the ellipsoid
+    :ref:`fluid model<flEllipsoid>` contributes the dissipative part of its drag derivative to the effective metric. The
+    symmetrized derivative used before is indefinite for slender shapes at small angles of attack.
+37. :commit:`3f8569e2b` Fixed Filament cube textures with ``texuniform`` being scaled inversely; they now match the
+    classic renderer.
+
+Version 4.0.1 (November 11, 2026)
+---------------------------------
+
+Compiler
+^^^^^^^^
+1. :commit:`21a076966` Added :ref:`mjs_getInStringVec` to read entries from an :ref:`mjStringVec<mjStringVec>` by index.
+
+Python bindings
+^^^^^^^^^^^^^^^
+2. :commit:`a937a4f91` Enabled the MuJoCo Studio Web Viewer (``mujoco-studio --gfx=web`` and
+   ``mujoco.studio.launch_web``) on Windows by shipping the precompiled browser client in a platform-independent
+   ``mujoco-studio-wasm`` wheel installed automatically by ``mujoco-studio``.
+
+Bug fixes
+^^^^^^^^^
+
+3. :commit:`9ae9bad01` Fixed a bug in the sparse Cholesky factorization introduced in 4.0.0, which merged rows with
+   different descendants into one supernode and gave the Newton solver a wrong Hessian factor when the constraint
+   Jacobian is sparse, causing slow convergence, wrong accelerations and divergence (:issue:`3767`).
+4. :commit:`144ede984` :ref:`mj_loadAllPluginLibraries` now skips a dynamic library that fails to load with a warning
+   instead of calling :ref:`mju_error`, so one unloadable library in the plugin directory no longer aborts
+   :ref:`simulate<saSimulate>` at startup. In the 4.0.0 macOS and Linux archives this happened with the USD decoder
+   plugin, which can only be loaded from a Python process.
+5. :commit:`409f981ab` Fixed issues in single-shot :ref:`multicontact<coMultiCCD>` for cylinder edge collisions
+   (:issue:`3748`, :issue:`3752`).
+
+Version 4.0.0 (November 6, 2026)
+--------------------------------
+
+.. image:: images/changelog/speculative_advancement_light.svg
+   :align: right
+   :width: 50%
+   :class: only-light
+   :target: https://mujoco.readthedocs.io/en/latest/computation/speculative.html#spadvancement
+
+.. image:: images/changelog/speculative_advancement_dark.svg
+   :align: right
+   :width: 50%
+   :class: only-dark
+   :target: https://mujoco.readthedocs.io/en/latest/computation/speculative.html#spadvancement
+
+Significant new features
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+1. :commit:`89daf8d19` Added the :ref:`speculative<option-flag-speculative>` enable flag for :doc:`speculative contacts
+   <computation/speculative>` to prevent fast-moving convex geoms from tunneling through thin obstacles within a single
+   timestep. On the right, one step of conservative advancement between two rotating boxes. See
+   `model/speculative/ <https://github.com/google-deepmind/mujoco/tree/main/model/speculative/>`__ for examples.
+
+   .. container:: custom-clear
+
+      .. raw:: html
+
+         <div style="clear: both;"></div>
+
+2. Added elasto-plasticity, with stateful plastic deformation stored in ``mjData.plastic`` (``mjSTATE_PLASTIC``):
+
+   - :commit:`e140c026f` Ideal elasto-plasticity for joint (:ref:`springyield<body-joint-springyield>`) and tendon
+     (:ref:`spatial<tendon-spatial-springyield>`, :ref:`fixed<tendon-fixed-springyield>`) springs (left).
+   - :commit:`0c0f63b3f`, :commit:`c39fe6f02`, :commit:`e3bd72742`, :commit:`7cb32488b` Continuum elasto-plasticity
+     (:ref:`yield<flex-elasticity-yield>`) for 2D and 3D :ref:`flexes<deformable-flex>`, with separate stretching and
+     bending yield strains for 2D shells, volumetric-deviatoric (von Mises :math:`J_2`) stretching and 2D shell bending
+     return mapping (right).
+   - See `model/plastic/ <https://github.com/google-deepmind/mujoco/tree/main/model/plastic/>`__ for examples.
+
+   .. image:: https://www.gstatic.com/mujoco/model/plastic/wire.webp
+      :align: left
+      :width: 45%
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/plastic/wire.xml
+
+   .. image:: https://www.gstatic.com/mujoco/model/plastic/clay.webp
+      :align: right
+      :width: 45%
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/plastic/clay.xml
+
+.. container:: custom-clear
+
+   .. raw:: html
+
+      <div style="clear: both;"></div>
+
+3. :commit:`abaf8d518` Split the Python distribution into ``mujoco-core`` (minimal bindings and C library depending only
+   on ``numpy``), ``mujoco-studio`` (Studio and Filament renderer bindings), and ``mujoco`` (default package installing
+   both). When upgrading from a pre-split ``mujoco`` installation with ``pip``, uninstall first
+   (``pip uninstall -y mujoco && pip install mujoco``) or run
+   ``pip install --force-reinstall --no-deps mujoco mujoco-core mujoco-studio`` after upgrading so ``pip`` does not
+   remove files moved to ``mujoco-core``. To switch an existing ``mujoco`` installation to core-only, run
+   ``pip uninstall -y mujoco mujoco-studio && pip install --force-reinstall --no-deps mujoco-core``.
+
+Engine
+^^^^^^
+.. admonition:: Breaking changes
+   :class: attention
+
+   4. :commit:`a65050166` Changed the semantics of :ref:`sidesite<spatial-geom-sidesite>`: the tendon now goes around
+      the geom the same way as the path from the first endpoint, through the side site, to the second endpoint (thin
+      grey line below). Formally, the tendon is the shortest path homotopic to this polyline in the wrapping plane with
+      the geom removed.
+
+      .. image:: images/XMLreference/sidesite_homotopy_light.svg
+         :align: center
+         :width: 90%
+         :class: only-light
+
+      .. image:: images/XMLreference/sidesite_homotopy_dark.svg
+         :align: center
+         :width: 90%
+         :class: only-dark
+
+      Previously, a half-plane test was used, which could make the tendon jump onto the geom, a discontinuity in tendon
+      length, when the segment between the endpoints moved away from the side site while clear of the geom. It could
+      also select the wrong side for wraps longer than 180 degrees. Top row: old rule; bottom row: new rule.
+
+      .. image:: images/changelog/sidesite_old_vs_new_light.svg
+         :align: center
+         :width: 90%
+         :class: only-light
+
+      .. image:: images/changelog/sidesite_old_vs_new_dark.svg
+         :align: center
+         :width: 90%
+         :class: only-dark
+
+      The new rule has a single discontinuity: when an endpoint crosses the ray opposite the side site, the path
+      through the side site changes its winding around the geom and the tendon snaps off. This can change the behavior
+      of existing models.
+
+      **Migration:** Place side sites so that the endpoints do not cross this ray over the range of motion, typically
+      near the middle of the wrapped arc. For example, the side sites of the
+      `two-link arm <https://github.com/google-deepmind/mujoco/blob/main/model/tendon_arm/arm26.xml>`__ were moved from
+      directly below the joints to 45 degrees below the arm, which reproduces the previous tendon lengths exactly.
+
+5. :commit:`9a7f240f0` The ``RK4`` :ref:`integrator<option-integrator>` is now fourth-order accurate for the
+   orientations of ball and free joints. Previously, the angular velocities of the Runge-Kutta stages were combined
+   without the Runge-Kutta-Munthe-Kaas correction, so orientations converged only at second order. This changes the
+   simulation of models with ball or free joints that use ``RK4``.
+6. :commit:`9916cc5f7` Added ``surfacevel[3]`` to :ref:`mjContact`, storing the relative
+   :ref:`surface velocity<body-geom-surfacevel>` (``geom[1]`` minus ``geom[0]``) in the contact frame
+   ``(tangent1, tangent2, spin)``. Collision detection populates it from ``geom_surfacevel`` when
+   ``mjModel.flg_surfacevel`` is set, and external contact generators can write it directly (setting
+   ``flg_surfacevel = 1`` if no geom specifies ``surfacevel``). Contact-point visualization now draws a single relative
+   tangential velocity arrow per active frictional contact.
+7. :commit:`629feb74b` Added ``xiquat``, ``geom_xquat``, and ``site_xquat`` to :ref:`mjData`, storing the Cartesian
+   quaternion orientations of body inertias, geoms, and sites alongside ``ximat``, ``geom_xmat``, and ``site_xmat``.
+8. :commit:`64af6504f` Added ``mjModel.tendon_type`` with values from the new :ref:`mjtTendon` enum, distinguishing
+   fixed and spatial tendons. Previously, the type was implied by whether the first path element was a joint.
+
+Deformables
+^^^^^^^^^^^
+.. admonition:: Breaking changes
+   :class: attention
+
+   9. :commit:`1d6cc8ff5` Removed the ``cable`` plugin (``plugin/elasticity``) and the ``composite`` element, which are
+      superseded by 1D :ref:`flexcomp<body-flexcomp>` with :ref:`elasticity<flex-elasticity>`.
+
+      **Migration:**
+
+      - ``count`` and ``curve`` / ``size`` / ``vertex``: use :ref:`flexcomp<body-flexcomp>` ``dim="1"`` with
+        ``type="grid"``, ``count``, and ``spacing`` (or ``type="circle"`` for closed loops), or ``type="direct"`` with
+        ``point``. Add ``<edge equality="true"/>`` to keep edges inextensible.
+      - Geom ``size`` (capsule radius): set flexcomp ``radius``. For geom ``type="box"``, set
+        ``<elasticity section="box" sectionsize="..."/>``.
+      - Plugin ``bend`` and ``twist``: set ``<elasticity young="..." shear="..."/>``.
+      - Root attachment ``initial``: ``initial="none"`` maps to ``<pin id="0 1"/>`` (clamps the first edge's material
+        frame to the parent body and omits ``<name>_twist_0``); ``initial="ball"`` maps to ``<pin id="0"/>`` (spherical
+        anchor at the first vertex, keeping ``<name>_twist_0`` free); ``initial="free"`` maps to no ``<pin/>``.
+      - Plugin ``flat="true"``: define the rod straight in ``qpos0`` (e.g., ``type="grid"``) and set the curved initial
+        pose via ``qpos`` or a :ref:`keyframe<keyframe>` (curves defined directly in ``point`` are at rest in ``qpos0``,
+        corresponding to ``flat="false"``).
+      - Plugin ``vmax`` stress coloring: not supported.
+      - Integrator: use ``integrator="discrete"`` for implicit integration (or ``Euler`` / ``RK4``; ``implicit`` and
+        ``implicitfast`` are not supported for 1D rod elasticity).
+      - Body names ``B_first`` / ``B_<i>`` / ``B_last``: unpinned vertices create bodies ``<name>_<i>`` (pinned
+        vertices attach directly to the parent body), plus per-edge twist bodies and joints (see the next entry).
+
+   10. :commit:`95cf15e58` Open elastic 1D :ref:`flexcomps<body-flexcomp>` with at least two elements now create
+       per-edge twist bodies with hinge joints ``<name>_twist_0``, ..., ``<name>_twist`` under the world body (omitting
+       the joint of an edge clamped by pinning both of its points: ``<name>_twist_0`` for ``<pin id="0 1"/>``, and
+       ``<name>_twist`` for the last two points of a rod with at least three elements), and store their time-parallel
+       reference frames and reference twists in ``mjData.plastic``. This changes ``nq``, ``nv``, ``nbody``, ``nplastic``
+       and the ``qpos`` layout of such models, shifts the indices of bodies and joints declared after the flexcomp, and
+       changes the simulation: rods now roll on surfaces and twist in grippers. Box sections (:at:`section` **box**)
+       require these joints, so raw :ref:`flexes<deformable-flex>` with box sections now need them too, and their
+       collision :at:`radius` is set to the minor half-size of the section (an explicit :at:`radius` that differs from
+       it is now a compile error).
+
+       **Migration:** Update keyframes and any code that indexes ``qpos``, ``qvel`` or bodies by number, preferably
+       addressing vertex bodies (``<name>_<i>``) and twist joints by name. Save and restore rod state with
+       ``mjSTATE_PLASTIC``. Raw box-section flexes need hinge joints named as above (see
+       :ref:`elasticity<flex-elasticity>`).
+
+   11. :commit:`7ba52b533` Fixed the elastic constants of non-interpolated :ref:`flexes<deformable-flex>` (**full** and
+       **radial** :ref:`dofs<body-flexcomp-dof>`), which now match :ref:`young<flex-elasticity-young>`,
+       :ref:`poisson<flex-elasticity-poisson>` and :ref:`thickness<flex-elasticity-thickness>` as documented, and the
+       interpolated flexes:
+
+       - 3D Saint Venant-Kirchhoff stretching used twice the first Lamé parameter :math:`\lambda`.
+       - 2D stretching used a quarter of the shear modulus :math:`\mu` and half of the 3D :math:`\lambda`, instead of
+         :math:`\mu` and the plane-stress :math:`\lambda^* = E \nu / (1 - \nu^2)`.
+       - 2D bending used :math:`\tfrac{3}{4}(1-\nu) D` instead of the plate bending rigidity
+         :math:`D = E t^3 / (12 (1 - \nu^2))`.
+
+       Models with these flexes become stiffer, except 3D models with zero Poisson's ratio, which are unchanged.
+
+       **Migration:** To keep the previous behavior, use these parameters:
+
+       - 3D: :math:`\nu' = 2\nu / (1 + 2\nu)` and :math:`E' = E (1 + \nu') / (1 + \nu)`.
+       - 2D bending only (``elastic2d="bend"``): :math:`E' = \tfrac{3}{4}(1 - \nu) E`.
+       - 2D stretching (``elastic2d="stretch"`` or ``"both"``): :math:`\nu' = 2\nu`, which is exact for
+         :math:`\nu < 1/4` (so that :math:`\nu' < 1/2`). Then:
+
+         - ``"stretch"``: :math:`E' = E (1 + 2\nu) / (4 (1 + \nu))`.
+         - ``"both"``: :math:`t' = t \sqrt{3 (1 - 2\nu)}` and :math:`E' = E t (1 + 2\nu) / (4 (1 + \nu) t')`.
+
+       The flex models in ``model/flex`` were remapped in this way, so their behavior is unchanged.
+
+   12. :commit:`c0e6b15fd` 1D rod bending :ref:`elasticity<flex-elasticity>` (``dim="1"`` with positive ``young``) is no
+       longer supported under ``implicit`` and ``implicitfast``, matching 2D and 3D flex elasticity.
+
+       **Migration:** Use ``integrator="discrete"`` for implicit integration, or ``integrator="Euler"`` with a small
+       timestep for explicit integration.
+
+   13. :commit:`c0e6b15fd` Flex :ref:`edge stiffness<flex-edge-stiffness>` and :ref:`damping<flex-edge-damping>` are no
+       longer supported under ``integrator="discrete"`` (where they were integrated explicitly rather than in the
+       effective metric).
+
+       **Migration:** Use :ref:`elasticity<flex-elasticity>` (or :ref:`edge equality<flexcomp-edge-equality>`), or use
+       ``Euler``/``RK4``/``implicitfast``.
+
+   14. :commit:`b2577a630` Unpinned :ref:`flexcomp<body-flexcomp>` models (with **full**, **trilinear**, or
+       **quadratic** :ref:`dofs<body-flexcomp-dof>`) now fail to compile if their parent or ancestor body has joints
+       when no active vertices or nodes are :ref:`pinned<flexcomp-pin>` to it.
+
+       **Migration:** Remove joints from the parent/ancestor body of an unpinned flex, or pin at least one vertex/node to
+       the parent body with :ref:`pin<flexcomp-pin>`.
+
+   15. :commit:`145cdc2be` Removed ``flexvert`` equality constraints (``<equality><flexvert>`` and
+       ``<edge equality="vert"/>`` in :ref:`flexcomp<body-flexcomp>`), along with the associated :ref:`mjModel` fields
+       (``nJfv``, ``flex_vertedgeadr``, ``flex_vertedgenum``, ``flex_vertedge``, ``flex_vertmetric``,
+       ``flexvert_J_rownnz``, ``flexvert_J_rowadr``, ``flexvert_J_colind``) and :ref:`mjData` fields
+       (``flexvert_length``, ``flexvert_J``). ``mjEQ_FLEXVERT`` is retained as an unsupported placeholder in
+       :ref:`mjtEq` and causes an error if used.
+
+       **Migration:** Use continuum :ref:`elasticity<flex-elasticity>` with ``integrator="discrete"`` or
+       :ref:`edge equality<flexcomp-edge-equality>` for 2D cloth models.
+
+   16. :commit:`6f28d4adf` Flexes now support per-element visual materials: ``mjModel.flex_matid`` is now
+       ``(nflexelem x 1)`` instead of ``(nflex x 1)``, and the ``material`` attribute on :ref:`flex<deformable-flex>`
+       and :ref:`flexcomp<body-flexcomp>` (``mjsFlex.material``) is now ``mjStringVec`` rather than ``mjString``
+       (accepting either a single material name broadcast to all elements or one material name per element).
+
+       **Migration:** Index ``mjModel.flex_matid`` by element ``m->flex_elemadr[f] + e`` rather than by flex ``f``. In C,
+       set ``mjsFlex.material`` with ``mjs_setStringVec`` (or ``mjs_appendString``) instead of ``mjs_setString``; in
+       Python, assign a list of material names (e.g. ``flex.material = ['mat']``).
+
+   17. :commit:`7ba5d6732` Records of 1D flexes in ``mjModel.flex_bending`` grow from 4 to 10 values, to store curved
+       reference configurations and pairs of adjacent bent vertices. Previously, each record was
+       ``[v_prev, v, v_next, k]``.
+
+       **Migration:** Read 1D records with stride 10. A record whose fourth value is negative is a single hinge
+       ``[v0, v1, v2, -1, k1, k2 - k1, |kb0|, jnt, kt, b]``: principal bending stiffnesses ``k1 <= k2``, the twist hinge
+       joint ``jnt`` of the edge ``(v1, v2)`` (-1 if none; the joint of the first edge, when present, is that of the
+       first record minus one), torsional stiffness ``kt``, and the signed minor half-size ``b`` of a box section (0
+       for circular sections). Otherwise it is a hinge pair ``[v0, v1, v2, v3, w0, w1, om0[4]]``.
+
+18. :commit:`8892bf44b`, :commit:`0d8a109de`, :commit:`f9a589361` Sparse ``Newton`` (:ref:`solver<option-solver>`) is
+    1.4-3x faster on :ref:`flex<deformable-flex>` models, using fill-reducing DOF ordering, incremental active-set
+    Hessian updates, direct :ref:`elliptic cone<option-cone>` folding, and pre-ordered sparse Cholesky for the 2D
+    ``discrete`` :ref:`integrator<option-integrator>` smooth solve. Most flex models in ``model/flex`` now use
+    ``solver="Newton"``, and the experimental :ref:`ipc<option-flag-ipc>` flag now supports ``solver="Newton"`` in
+    addition to ``solver="CG"``.
+19. :commit:`57d9b960f` ``solver="Newton"`` with the ``discrete`` :ref:`integrator<option-integrator>` now supports
+    :ref:`flex<deformable-flex>` vertices and nodes (both standard and interpolated) attached to articulated bodies.
+    Previously, such models required ``solver="CG"``. The ``model/flex/gripper_trilinear.xml`` gripper now uses
+    ``solver="Newton"``. MuJoCo Warp still requires ``solver="CG"`` for such models.
+20. :commit:`7ba5d6732` 1D rod bending :ref:`elasticity<flex-elasticity>` now supports curved reference configurations
+    and torsional stiffness: vertices bent by more than :math:`10^{-4}` rad in ``qpos0`` keep their reference curvature
+    and dihedral twist angle, so that rods such as rings, arcs, and coil springs are at rest in their compiled shape.
+    Previously, such models failed to compile. The new :ref:`shear<flex-elasticity-shear>` attribute optionally
+    overrides the shear modulus used for torsion. Open rods carry per-edge twist joints (see the breaking change above)
+    with per-edge polar inertia, frame-indifferent relative Rayleigh torsional damping, time-parallel reference frames,
+    and frictional contact lever-arm coupling. Box sections additionally use anisotropic principal stiffnesses with
+    equalized damping ratio (:math:`\sqrt{k_1 k_2}` on the weak axis) and an oriented box in the DER material frame for
+    rendering and collision detection. See the :ref:`documentation<flex-elasticity>`.
+21. :commit:`9ca6b7171` Volumetric interpolated flexes (**trilinear** or **quadratic** :ref:`dofs<body-flexcomp-dof>`
+    with ``elastic2d="none"``) now integrate cell stiffness and lump nodal masses over the mesh volume using Finite Cell
+    Method (FCM) subcell quadrature instead of treating every non-empty grid cell as a full cube. This changes the
+    stiffness and nodal mass distribution of volumetric interpolated flexes whose mesh does not fill its bounding box,
+    as well as the nodal mass distribution of multi-cell **trilinear** flexes.
+22. :commit:`f9f3ee653` Contacts with flex elements now distribute the contact to the element vertices with the
+    barycentric coordinates of the point on the element closest to the contact. Previously the vertex weights were
+    inversely proportional to the distances from the contact, which do not interpolate the contact point: the contact
+    Jacobian measured the velocity of a different material point, and the contact force exerted a spurious torque on the
+    element. This changes the simulation of models with flex contacts.
+23. :commit:`115907e6d` Interpolated flexes (**trilinear** or **quadratic** :ref:`dofs<body-flexcomp-dof>`) now support
+    ``passive`` contact.
+24. :commit:`51572eab0` Flex :ref:`edge damping<flex-edge-damping>` is now integrated explicitly under ``implicit`` and
+    ``implicitfast`` (previously it also damped rigid translation).
+25. :commit:`9fb4eca48` Fixed contact Jacobians of quadratic flexes, which dropped nodes with negative basis weights.
+26. :commit:`b16e09838` Sphere and capsule contacts with 3D flex elements are now computed analytically instead of the
+    general convex pipeline.
+27. :commit:`3bbf510d4` Improved numerical stability of :ref:`nativeccd<option-flag-nativeccd>` convex collision
+    detection and :ref:`multiccd<option-flag-multiccd>` contact generation. This can slightly change contacts for models
+    with convex or mesh collisions.
+
+Compiler
+^^^^^^^^
+.. admonition:: Breaking changes
+   :class: attention
+
+   28. :commit:`00057bcef` Models that :ref:`include<include>` the same file through different paths, which previously
+       loaded, are now rejected with ``already included``.
+
+       **Migration:** Remove redundant ``<include>`` elements referencing the same file.
+
+   29. The compiler now rejects the following invalid models, which previously loaded:
+
+       - :commit:`b6192732b` :ref:`Height fields<asset-hfield>` with :ref:`nrow<asset-hfield-nrow>` or
+         :ref:`ncol<asset-hfield-ncol>` less than 2.
+       - :commit:`a4c699040` :ref:`Fixed tendons<tendon-fixed>` referencing ``ball``/``free`` or duplicate joints, or
+         with negative :ref:`armature<tendon-fixed-armature>`.
+       - :commit:`a4c699040` :ref:`Spatial tendon<tendon-spatial>` :ref:`pulleys<spatial-pulley>` with non-positive
+         :ref:`divisor<spatial-pulley-divisor>`.
+       - :commit:`a4c699040` :ref:`camprojection<sensor-camprojection>` or camera-attached
+         :ref:`rangefinder<sensor-rangefinder>` sensors referencing an invalid camera or a camera with non-positive
+         :ref:`resolution<body-camera-resolution>`.
+       - :commit:`881e53e2e` :ref:`Skins<deformable-skin>` with out-of-range face vertex indices.
+       - :commit:`881e53e2e` :ref:`mjs_makeMesh` ``mjMESH_BUILTIN_CONE`` calls with fewer than 3 edges or ``radius``
+         outside ``[0, 1]``.
+
+       **Migration:** Ensure height fields have ``nrow >= 2`` and ``ncol >= 2``, fixed tendons wrap distinct ``slide``
+       or ``hinge`` joints with non-negative armature, pulley divisors are positive, cameras referenced by
+       ``camprojection`` or ``rangefinder`` sensors have positive resolution, skin face indices are in ``[0, nvert)``,
+       and cone meshes have at least 3 edges and a radius in ``[0, 1]``.
+
+30. :commit:`432376a59` :ref:`fullinertia<body-inertial-fullinertia>` and inertias inferred from geoms which are not
+    positive definite are now bounded by :ref:`boundinertia<compiler-boundinertia>` when it is positive. Previously they
+    gave a compile error.
+31. :commit:`a4c699040` :ref:`mj_encode` now supports binary MJB output for :ref:`mjSpec` via the
+    ``model/vnd.mujoco.mjb`` content type.
+
+Rendering
+^^^^^^^^^
+32. :commit:`1edd2c67d` Added a :ref:`castshadow<body-geom-castshadow>` attribute to :ref:`geom<body-geom>`
+    (``mjsGeom.castshadow``, ``mjModel.geom_castshadow``, ``mjvGeom.castshadow``; default ``true``) to disable shadow
+    casting per geom in both the classic OpenGL and Filament renderers, and :ref:`mjrf_setRenderableCastShadow`
+    (``mjrf.Renderable.set_cast_shadow`` in Python) to toggle shadow casting of Filament renderables dynamically.
+33. :commit:`c831b97d6` Added horizon haze and skybox visibility support to Filament rendering: infinite planes are
+    centered beneath the camera and blend smoothly into the skybox horizon according to
+    :ref:`visual/map/haze<visual-map-haze>` and :ref:`visual/rgba/haze<visual-rgba-haze>`, toggled per view via ``haze``
+    and ``skybox`` on :ref:`mjrfRenderRequest` (:ref:`mjRND_HAZE<mjtRndFlag>` and :ref:`mjRND_SKYBOX<mjtRndFlag>`).
+34. :commit:`939bc882e` When no light specifies an :ref:`intensity<body-light-intensity>`, the fallback intensity given
+    to each light in Filament rendering is now scaled by the brightness of its diffuse color, which is factored out of
+    the light's color. Lights look the same, but the brightest directional light now casts the shadows, rather than an
+    arbitrary one that could differ between runs.
+35. :commit:`0fc0b44d6` Added :ref:`filament.material.base_color_type<reFlags>` flag for configuring how the base color
+    material parameter is interpreted.
+36. :commit:`e19117325` Added :ref:`mjrf_flush` (``mjrf.Context.flush`` in Python) to flush pending operations to the
+    rendering backend and invoke any completed callbacks.
+37. :commit:`93033f5ba` Added :ref:`mjRND_POST_PROCESSING<mjtRndFlag>` rendering flag.
+38. :commit:`e66b53380` Allow :ref:`headlight.active <visual-headlight-active>` to be set to "false", "true", or "auto"
+    while continuing to support integer values (0=false, 1=true, 2=auto). Change the default to "auto" instead of
+    "true".
+
+Python bindings
+^^^^^^^^^^^^^^^
+39. :commit:`68390c316` Removed support for Python 3.10, now that it's
+    `deprecated upstream <https://devguide.python.org/versions>`__.
+40. :commit:`a1b9fce44` Bundled the MuJoCo Sphinx manual (``doc/**/*.rst``) and agent skills (``doc/skills/**/*.md``)
+    inside the ``mujoco`` package under ``mujoco/doc/``.
+
+Samples
+^^^^^^^
+.. admonition:: Breaking changes
+   :class: attention
+
+   41. :commit:`006586d30` Removed ``sample/record.cc``; multi-frame raw RGB24 video recording is now supported by
+       :ref:`sample/render.cc<saRender>` across both the Filament and classic OpenGL backends via ``--duration`` and
+       ``--fps``.
+
+       **Migration:** Replace ``record model.xml T F out.rgb 0`` with
+       ``render model.xml out.rgb --duration=T --fps=F`` (or pass ``-`` as the output path to pipe top-down RGB24 frames
+       directly to ``ffmpeg``; ``vflip`` is no longer needed).
+
+Models
+^^^^^^
+42. :commit:`9647e0290` Added six
+    `elasto-plasticity <https://github.com/google-deepmind/mujoco/tree/main/model/plastic/>`__ example models, each
+    placing an elastic reference next to a plastic counterpart: joint and tendon springs, 2D shells and 3D continua.
+43. :commit:`89daf8d19` Added
+    `speculative contacts <https://github.com/google-deepmind/mujoco/tree/main/model/speculative/>`__ example models: a
+    Newton's cradle of thin plates, an interlocking chain, and a ball struck by a hinged flipper.
+
+Documentation
+^^^^^^^^^^^^^
+44. :commit:`74ad32d20` Added documentation for :ref:`MuJoCo Studio <Studio>`, covering :ref:`web <StudioWebViewers>`
+    and :ref:`native <StudioNativeViewers>` viewers, :ref:`architecture <StudioArchitecture>`, and
+    :ref:`Python <StudioPythonPlugins>` and :ref:`C++ <StudioCpp>` development.
+45. :commit:`0f1092ebb` Added a :ref:`Model tuning <CTuning>` guide to the Modeling chapter---covering the
+    fidelity--speed trade-off, :ref:`tuning defaults <CTuningDefaults>`, priority-ordered :ref:`global <CTuningGlobal>`
+    and :ref:`model-level <CTuningModel>` parameters, :ref:`deformables <CTuningDeformable>`, and
+    :ref:`system identification <CTuningSysid>`---along with module documentation for :ref:`mujoco.sysid <PySysid>`.
+
+Bug fixes
+^^^^^^^^^
+46. :commit:`fdf141238` :ref:`accelerometer<sensor-accelerometer>` and :ref:`framelinacc<sensor-framelinacc>` sensors
+    and :ref:`mj_objectAcceleration` on static and mocap bodies now report the gravitational proper acceleration, like a
+    dynamic body at rest. Previously they returned zero, a regression introduced in 3.3.7.
+47. :commit:`c4137ef7c`, :commit:`aeb871ba1` Actuators saturated by joint or tendon actuator force limits
+    (:ref:`joint<body-joint-actuatorfrcrange>` and :ref:`tendon<tendon-spatial-actuatorfrcrange>`
+    :at:`actuatorfrcrange`) no longer contribute implicit actuator derivatives, changing integration under ``implicit``,
+    ``implicitfast``, and ``discrete``. Because saturated actuators no longer contribute implicit damping, models with
+    light links and no armature may need joint armature or a smaller timestep.
+48. :commit:`aaf2abaa7`, :commit:`1b46a496e` Fixed :ref:`sleep<siSleep>` filtering bugs in history sensors
+    (:at:`nsample`, :at:`delay`, :at:`interval`), :ref:`mj_energyPos`, flex passive forces, tendon limit and
+    frictionloss constraints, two-tree tendon :ref:`armature<tendon-fixed-armature>` and bias, :ref:`mj_subtreeVel`, and
+    caller-supplied :ref:`mj_rne` buffers.
+49. :commit:`13fb7844e` :ref:`mj_setConst` now wakes all :ref:`sleeping<siSleep>` trees, since it recomputes their
+    kinematics at ``qpos0`` and ``qpos_spring``. Previously their cached poses could be left at ``qpos_spring``. It also
+    no longer overwrites ``cam_xpos``, ``cam_xmat``, ``light_xpos`` and ``light_xdir`` in :ref:`mjData`, which left
+    static cameras and lights with tracking or targeting at their fixed-mode poses.
+50. :commit:`432376a59` Contact pairs created with an undefined ``mjsPair.solref`` now mix the ``solref`` of their geoms
+    using ``solmix`` when both are positive, like contacts not defined by pairs. Previously they always took the
+    element-wise minimum.
+51. :commit:`18d65f4e0`, :commit:`ea6aa8214` Filament depth and segmentation renders no longer apply post-processing
+    (tone mapping, dithering), which corrupted depth values and segment ID colors; perspective depth renders now project
+    with the finite :ref:`zfar<visual-map-zfar>` plane instead of Filament's infinite far plane, matching orthographic
+    depth and the classic renderer; and the ``mjr_`` compatibility API now respects ``readDepthMap``
+    (:ref:`mjtDepthMap`) on :ref:`mjrContext` in :ref:`mjr_readPixels` and colors geoms by ``segid + 1`` like
+    :ref:`mjRND_IDCOLOR<mjtRndFlag>` so a geom with ``segid`` 0 no longer renders as background.
+52. :commit:`9b19fd07c`, :commit:`ef34acbee` File paths on Windows are now interpreted as UTF-8 rather than the active
+    ANSI code page, fixing loading and saving files, plugin library discovery and loading (:ref:`mj_loadPluginLibrary`,
+    :ref:`mj_loadAllPluginLibraries`), and :ref:`simulate<saSimulate>` executable directory lookup when paths contain
+    non-ASCII UTF-8 characters (:issue:`3139`). Contribution by :github:user:`mar-yan24`.
+53. :commit:`a5ff8f6c7` Fixed :ref:`dcmotor<actuator-dcmotor>` parameter handling: allow zero
+    :ref:`motorconst<actuator-dcmotor-motorconst>` for ``input="none"``, reject negative constants (e.g.
+    ``motorconst="-a b"`` is now rejected instead of silently using ``K = b``), replace capacitance when an inconsistent
+    :ref:`thermal<actuator-dcmotor-thermal>` triple is given, clear inherited
+    :ref:`forcerange<actuator-general-forcerange>` when :ref:`saturation<actuator-dcmotor-saturation>` is authored, let
+    zero ``saturation`` or ``inductance`` clear class defaults, and validate :ref:`actdim<actuator-general-actdim>` at
+    compile time.
+54. :commit:`8694cc9ce` Improved numerical stability of sphere and cylinder :ref:`spatial tendon<tendon-spatial>`
+    :ref:`geom<spatial-geom>` wrapping at wrap onset. Thanks to :github:user:`M-Colley` for reporting and analyzing the
+    issue in :doc:`MJWarp <mjwarp/index>` issue `1772 <https://github.com/google-deepmind/mujoco_warp/issues/1772>`__.
+55. :commit:`b6192732b` :ref:`mj_ray` now scales SDF hit distances by ``1 / ||vec||`` for non-unit ray vectors, and
+    ``mju_rayTriangle`` rejects triangle intersections behind the ray origin.
+56. :commit:`00c19f04b` :ref:`mj_resetData`, :ref:`mj_copyData`, and :ref:`mj_recompile` now preserve the destination
+    :ref:`mjData` thread pool instead of dropping and leaking it.
+57. :commit:`a206daa42` ``mju_mat2Rot`` now normalizes the input quaternion and escapes 180-degree stationary points
+    (saddles and minima) that do not maximize :math:`\operatorname{tr}(R^\top M)`.
+58. :commit:`afa16414c` Fixed the cotangent weight and length scale of the curved reference term of 2D
+    :ref:`flex<deformable-flex>` bending (:ref:`elastic2d<flex-elasticity-elastic2d>` **bend** or **both**), so
+    out-of-plane bending forces vanish at curved rest configurations and scale consistently with model size.
+59. :commit:`a4c699040` Fixed several bugs when editing or copying an :ref:`mjSpec`:
+
+    - :ref:`mjs_delete` (``MjSpec.delete`` in Python) now removes deleted default classes from the class lookup map
+      instead of leaving dangling pointers.
+    - :ref:`mj_copyBack` (``MjSpec.copy_back`` in Python) preserves material ``metallic``, ``roughness``, and
+      ``texuniform`` attributes.
+    - :ref:`mjs_findChild` no longer matches a non-world body against itself.
+    - :ref:`mjs_setToMuscle` accepts ``NULL`` ``timeconst`` and ``range`` pointers.
+
+60. :commit:`00057bcef` Fixed several MJCF XML loading and saving bugs:
+
+    - :ref:`include<include>` no longer double-prefixes the model directory on nested or relative paths.
+    - Loading MJCF now applies enclosing :ref:`frame<frame>` transforms to :ref:`flexcomp<body-flexcomp>`, and allows
+      explicit :at:`range` or :ref:`inheritrange<actuator-position-inheritrange>` attributes on actuator shortcuts to
+      override conflicting defaults.
+    - :ref:`default/tendon<default-tendon>` now accepts :ref:`armature<tendon-fixed-armature>`,
+      :ref:`actuatorfrclimited<tendon-spatial-actuatorfrclimited>`, and
+      :ref:`actuatorfrcrange<tendon-spatial-actuatorfrcrange>`, which were previously emitted when saving XML and then
+      failed schema validation on reload.
+    - Saving MJCF (:ref:`mj_saveLastXML`, :ref:`mj_saveXML`, :ref:`mj_saveXMLString`) now preserves
+      :ref:`texture<asset-texture>` :ref:`nchannel<asset-texture-nchannel>` and clamps emitted
+      :ref:`gridlayout<asset-texture-gridlayout>` to ``gridsize`` (while loading resets ``gridlayout`` when an authored
+      ``gridsize`` differs from the inherited default), compares material :ref:`layer<material-layer>` textures, camera
+      :ref:`sensorsize<body-camera-sensorsize>`, and light :ref:`texture<body-light-texture>` against default classes, and
+      writes all attributes on plugin-backed meshes and :at:`reftype`/:at:`refname` on plugin sensors.
+61. :commit:`881e53e2e` Legacy ``.msh`` meshes with mirrored :ref:`scale<asset-mesh-scale>` no longer double-flip face
+    winding (which inverted faces), and ``.msh`` files without vertex normals no longer populate empty face normals or
+    reject custom normals on recompilation.
+
 Version 3.17.0 (October 22, 2026)
 ---------------------------------
 
@@ -749,7 +1951,7 @@ Engine
 .. admonition:: Breaking API changes
    :class: attention
 
-   9. :commit:`2a3554c8` Contacts of a flex with :ref:`passive<flexcomp-contact-passive>` collisions are now integrated
+   9. :commit:`2a3554c8` Contacts of a flex with ``passive`` collisions are now integrated
       implicitly: their stiffness is carried by the effective metric rather than applied as an explicit spring, and can
       be far stiffer than the timestep would otherwise permit. Models using passive collisions should be re-checked: the
       feature now requires :at:`implicit` or :at:`implicitfast` with the CG solver, pyramidal cones and sleep
@@ -775,7 +1977,7 @@ Models
 ^^^^^^
 
 13. :commit:`2a3554c8` Added `drape <https://github.com/google-deepmind/mujoco/blob/main/model/flex/drape.xml>`__
-    example model: three cloths draped over a sphere, demonstrating :ref:`passive<flex-contact-passive>` collisions. It
+    example model: three cloths draped over a sphere, demonstrating ``passive`` collisions. It
     replaces the ``sphere_passive`` model, which has been removed.
 
 14. :commit:`55d13aec` Added `bag <https://github.com/google-deepmind/mujoco/blob/main/model/flex/bag.xml>`__ example
@@ -1055,7 +2257,6 @@ Documentation
 ^^^^^^^^^^^^^
 38. :commit:`1f1bfa9e` Expanded documentation for :ref:`spec.encode <meSaving>` workflows and added detailed
     documentation for the :ref:`MJZ Archive <MJZArchives>` format (``.mjz`` / ``.zip``).
-
 
 Version 3.10.0 (June 22, 2026)
 ------------------------------
@@ -1447,9 +2648,9 @@ Significant new features
    :align: right
    :target: https://github.com/google-deepmind/mujoco/blob/main/model/flex/poncho.xml
 
-4. :commit:`7da271c6` Added new :ref:`flexvert<equality-flexvert>` equality constraints that enable cloth simulations
+4. :commit:`7da271c6` Added new ``flexvert`` equality constraints that enable cloth simulations
    with coarser meshes. This adds a new attribute value ``vert`` to flexcomp edge
-   :ref:`equality<flexcomp-edge-equality>` and the new equality type :ref:`flexvert<equality-flexvert>`. Uses the method
+   :ref:`equality<flexcomp-edge-equality>` and the new equality type ``flexvert``. Uses the method
    described in `Chen, Kry and Vouga, 2019 <https://arxiv.org/abs/1911.05204>`__.
 5. :commit:`0041fdcb` Added implicit integration support for deformable objects (flex) in ``implicit`` and
    ``implicitfast`` :ref:`integrators<geIntegration>`. This method extracts the flex degrees of freedom and solves them
@@ -1732,7 +2933,7 @@ General
 
 7. :commit:`b66175eb` Added support for shells with a curved reference configuration. See this `example
    <https://github.com/google-deepmind/mujoco/blob/main/model/flex/basket.xml>`__.
-8. :commit:`8acd83f3` Added experimental option for :ref:`passive<flex-contact-passive>` contacts involving flexes.
+8. :commit:`8acd83f3` Added experimental option for ``passive`` contacts involving flexes.
 
 9. :commit:`1fb1810b` Added support for assigning a default material to a mesh asset using the
    :ref:`mesh/material <asset-mesh-material>` attribute.
@@ -1922,7 +3123,7 @@ General
    length.
 4. :commit:`f96f3e1c` Added the :ref:`compiler/saveinertial<compiler-saveinertial>` flag, writing explicit inertial
    clauses for all bodies when saving to XML.
-5. :commit:`e8c67ca5` Added :ref:`orientation<body-composite-quat>` attribute to :ref:`composite<body-composite>`.
+5. :commit:`e8c67ca5` Added ``quat`` orientation attribute to ``composite``.
    Moreover, allow the composite to be the direct child of a frame.
 6. :commit:`96dda6ea` Added :ref:`tendon actuator force limits<tendon-spatial-actuatorfrclimited>` and
    :ref:`tendon actuator force sensor<sensor-tendonactuatorfrc>`.
@@ -2077,7 +3278,7 @@ Version 3.2.6 (Dec 2, 2024)
 
 General
 ^^^^^^^
-1. :commit:`300450f8` Removed rope and loop from :ref:`composite<body-composite>`. The user is encouraged to instead use
+1. :commit:`300450f8` Removed rope and loop from ``composite``. The user is encouraged to instead use
    the :at:`cable` plugin or :ref:`flexcomp<body-flexcomp>`, respectively.
 
 MJX
@@ -2209,7 +3410,7 @@ General
       the MPR algorithm. The semantics of these options remain identical.
    2. :commit:`d3dfa6f9` The functions ``mjs_findMesh`` and ``mjs_findKeyframe`` were replaced by ``mjs_findElement``,
       which allows to look for any object type.
-   3. :commit:`4862b9e7` The experimental use of 2D/3D elasticity plugins with :ref:`composite<body-composite>` has been
+   3. :commit:`4862b9e7` The experimental use of 2D/3D elasticity plugins with ``composite`` has been
       removed. Users should instead use :ref:`flexcomp<body-flexcomp>`, which provides the correct collision behavior.
 
 4. :commit:`0bffd744` Added the :ref:`nativeccd<option-flag-nativeccd>` flag. When this flag is enabled, general convex
@@ -2866,16 +4067,16 @@ New features
    `simplicial complexes <https://en.wikipedia.org/wiki/Simplicial_complex>`__ can be of dimension 1, 2
    or 3, corresponding to stretchable lines, triangles or tetrahedra. Two new MJCF elements are used
    to define flexes. The top-level :ref:`deformable<deformable>` section contains the low-level flex definition.
-   The :ref:`flexcomp<body-flexcomp>` element, similar to :ref:`composite<body-composite>` is a convenience macro for
+   The :ref:`flexcomp<body-flexcomp>` element, similar to ``composite`` is a convenience macro for
    creating deformables, and supports the GMSH tetrahedral file format.
 
    - Added `shell <https://github.com/google-deepmind/mujoco/blob/45fc15b8447b56d3e6f12d3a158e2bc0d4d30dc8/plugin/elasticity/shell.cc>`__ passive force plugin,
      computing bending forces using a constant precomputed Hessian (cotangent operator).
 
    **Note**: This feature is still under development and subject to change. In particular, deformable object
-   functionality is currently available both via :ref:`deformable<CDeformable>` and :ref:`composite<CComposite>`,
+   functionality is currently available both via :ref:`deformable<CDeformable>` and ``composite``,
    and both are modifiable by the first-party
-   `elasticity plugins <https://github.com/google-deepmind/mujoco/tree/main/plugin/elasticity>`__. We expect some of
+   `elasticity plugins <https://github.com/google-deepmind/mujoco/tree/45fc15b8447b56d3e6f12d3a158e2bc0d4d30dc8/plugin/elasticity>`__. We expect some of
    this functionality to be unified in the future.
 
 .. youtube:: Vc1tq0fFvQA
@@ -2901,7 +4102,7 @@ New features
    Engine-internal threading is a work in progress and currently only available in first-party code via the
    :ref:`testspeed<saTestspeed>` utility, exposed with the ``npoolthread`` flag.
 
-6. :commit:`139a8ae2` Added capability to initialize :ref:`composite<body-composite>` particles from OBJ files. Fixes
+6. :commit:`139a8ae2` Added capability to initialize ``composite`` particles from OBJ files. Fixes
    :issue:`642` and :issue:`674`.
 
 General
@@ -3466,7 +4667,7 @@ General
    are only allowed for dyntype :at-val:`user`, as native activation dynamics are all scalar. Added example test
    implementing 2nd-order activation dynamics to
    `engine_forward_test.cc <https://github.com/google-deepmind/mujoco/blob/main/test/engine/engine_forward_test.cc>`__.
-#. :commit:`3b89b0fd` Improved particle :ref:`composite<body-composite>` type, which now permits a user-specified
+#. :commit:`3b89b0fd` Improved particle ``composite`` type, which now permits a user-specified
    geometry and multiple joints. See the two new examples:
    `particle_free.xml <https://github.com/google-deepmind/mujoco/blob/0fcd20f0da67ede7b16ef7e439a28be67505a037/model/composite/particle_free.xml>`__ and
    `particle_free2d.xml <https://github.com/google-deepmind/mujoco/blob/0fcd20f0da67ede7b16ef7e439a28be67505a037/model/composite/particle_free2d.xml>`__.
@@ -3482,7 +4683,7 @@ General
       :align: right
       :height: 150px
 
-   - This is new force field compatible with the :ref:`composite<body-composite>` particles.
+   - This is new force field compatible with the ``composite`` particles.
    - Generates a tetrahedral mesh having particles with mass concentrated at vertices.
    - Uses a piecewise-constant strain model equivalent to finite elements but expressed in a coordinate-free
      formulation. This implies that all quantities can be precomputed except edge elongation, as in a mass-spring model.
@@ -3589,11 +4790,11 @@ General
 
    - Twist and bending stiffness can be set separately with the parameters :at:`twist` and :at:`bend`.
    - The stress-free configuration can be set to be the initial one or flat with the flag :at:`flat`.
-   - New `cable.xml <https://github.com/google-deepmind/mujoco/blob/main/model/plugin/elasticity/cable.xml>`__ example
+   - New `cable.xml <https://github.com/google-deepmind/mujoco/blob/e250ff0d/model/plugin/elasticity/cable.xml>`__ example
      showing the formation of plectoneme.
-   - New `coil.xml <https://github.com/google-deepmind/mujoco/blob/main/model/plugin/elasticity/coil.xml>`__  example
+   - New `coil.xml <https://github.com/google-deepmind/mujoco/blob/e250ff0d/model/plugin/elasticity/coil.xml>`__  example
      showing a curved equilibrium configuration.
-   - New `belt.xml <https://github.com/google-deepmind/mujoco/blob/main/model/plugin/elasticity/belt.xml>`__  example
+   - New `belt.xml <https://github.com/google-deepmind/mujoco/blob/e250ff0d/model/plugin/elasticity/belt.xml>`__  example
      showing interaction between twist and anisotropy.
    - Added test using cantilever exact solution.
 

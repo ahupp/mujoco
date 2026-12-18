@@ -261,12 +261,11 @@ def least_squares(
       raise ValueError('bounds must have the same size as x0.')
     if not np.all(np.isfinite(bounds[0])) or not np.all(np.isfinite(bounds[1])):
       raise ValueError('bounds must be finite.')
-    if not np.all(bounds[0] < bounds[1]):
-      raise ValueError('bounds[0] must be smaller than bounds[1].')
-
-    # Reshape and clip.
+    # Reshape before comparing corresponding coordinates, then clip.
     bounds[0] = bounds[0].reshape(n, 1)
     bounds[1] = bounds[1].reshape(n, 1)
+    if not np.all(bounds[0] < bounds[1]):
+      raise ValueError('bounds[0] must be smaller than bounds[1].')
     np.clip(x, bounds[0], bounds[1], out=x)
 
   # Check for NaNs.
@@ -553,8 +552,18 @@ def check_jacobian(
 
   Returns:
     n_res: updated number of residual evaluations.
+
+  Raises:
+    ValueError: If either Jacobian contains nonfinite values or they disagree.
   """
+  # A NaN relative difference would otherwise pass the comparison below.
+  if not np.all(np.isfinite(jac)):
+    raise ValueError(f'User-provided {name} must contain only finite values.')
   jac_fd, n_res = jacobian_fd(residual, x, r, eps, n_res, bounds)
+  if not np.all(np.isfinite(jac_fd)):
+    raise ValueError(
+        f'Finite-difference {name} must contain only finite values.'
+    )
   denom = np.abs(jac).sum() + np.abs(jac_fd).sum() + 1e-8
   rel_diff = np.abs(jac - jac_fd) / denom
   if np.any(rel_diff > 1e-5):
@@ -585,6 +594,12 @@ def check_norm(
   n = np.atleast_2d(norm.value(r))  # norm value as 1x1 array.
   eye = np.eye(r.size)  # Identity projection.
   n_g, n_h = norm.grad_hess(r, eye)  # Gradient and Hessian.
+
+  # A nonfinite Hessian would fail the checks below with misleading errors.
+  if not np.all(np.isfinite(n_h)):
+    raise ValueError(
+        'User-provided norm Hessian must contain only finite values.'
+    )
 
   # Check that Hessian is symmetric.
   if not np.allclose(n_h, n_h.T):

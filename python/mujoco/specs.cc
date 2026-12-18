@@ -50,6 +50,7 @@ using MjInt3 = Eigen::Map<Eigen::Vector3i>;
 using MjFloat2 = Eigen::Map<Eigen::Vector2f>;
 using MjFloat3 = Eigen::Map<Eigen::Vector3f>;
 using MjFloat4 = Eigen::Map<Eigen::Vector4f>;
+using MjFloat8 = Eigen::Map<Eigen::Matrix<float, 8, 1>>;
 using MjDouble2 = Eigen::Map<Eigen::Vector2d>;
 using MjDouble3 = Eigen::Map<Eigen::Vector3d>;
 using MjDouble4 = Eigen::Map<Eigen::Vector4d>;
@@ -68,6 +69,7 @@ using MjIntRef3 = Eigen::Ref<const Eigen::Vector3i>;
 using MjFloatRef2 = Eigen::Ref<const Eigen::Vector2f>;
 using MjFloatRef3 = Eigen::Ref<const Eigen::Vector3f>;
 using MjFloatRef4 = Eigen::Ref<const Eigen::Vector4f>;
+using MjFloatRef8 = Eigen::Ref<const Eigen::Matrix<float, 8, 1>>;
 using MjDoubleRef2 = Eigen::Ref<const Eigen::Vector2d>;
 using MjDoubleRef3 = Eigen::Ref<const Eigen::Vector3d>;
 using MjDoubleRef4 = Eigen::Ref<const Eigen::Vector4d>;
@@ -80,6 +82,36 @@ using MjDoubleRefVec = Eigen::Ref<const Eigen::VectorXd>;
 using MjNumRef2 = Eigen::Ref<const Eigen::Matrix<mjtNum, 2, 1>>;
 using MjNumRef3 = Eigen::Ref<const Eigen::Matrix<mjtNum, 3, 1>>;
 using MjNumRef5 = Eigen::Ref<const Eigen::Matrix<mjtNum, 5, 1>>;
+
+namespace {
+mjVFS* GetOpenVfs(MjVfs* vfs) {
+  if (vfs) {
+    if (!vfs->is_open()) {
+      throw py_runtime_error("VFS is closed");
+    }
+    return vfs->get();
+  }
+  return nullptr;
+}
+
+mjVFS* GetOpenVfs(std::optional<MjVfs*> vfs) {
+  return GetOpenVfs(vfs.value_or(nullptr));
+}
+
+bool DefaultBelongsToSpec(const raw::MjSpec* spec,
+                          const raw::MjsDefault* default_) {
+  const mjString* name = mjs_getName(default_->element);
+  return name && mjs_findDefault(spec, name->c_str()) == default_;
+}
+
+raw::MjsFlex* AddFlexWithDefault(raw::MjSpec* spec,
+                                 const raw::MjsDefault* default_) {
+  if (default_ && !DefaultBelongsToSpec(spec, default_)) {
+    throw pybind11::value_error("default does not belong to this spec");
+  }
+  return mjs_addFlexDefault(spec, default_);
+}
+}  // namespace
 
 template <typename LoadFunc>
 static raw::MjSpec* LoadSpecFileImpl(const std::string& filename,
@@ -302,7 +334,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       .def("__setitem__",
            [](MjVfs& self, const std::string& name, py::bytes data) {
              if (!self.is_open()) {
-               throw std::runtime_error("VFS is closed");
+               throw py_runtime_error("VFS is closed");
              }
              std::string_view buffer = data;
              const int err = mj_addBufferVFS(self.get(), name.c_str(),
@@ -316,7 +348,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       .def("__delitem__",
            [](MjVfs& self, const std::string& name) {
              if (!self.is_open()) {
-               throw std::runtime_error("VFS is closed");
+               throw py_runtime_error("VFS is closed");
              }
              if (mj_deleteFileVFS(self.get(), name.c_str())) {
                throw py::key_error(name);
@@ -324,7 +356,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
            })
       .def("__contains__", [](MjVfs& self, const std::string& name) {
         if (!self.is_open()) {
-          throw std::runtime_error("VFS is closed");
+          throw py_runtime_error("VFS is closed");
         }
         return mj_containsBufferVFS(self.get(), name.c_str()) == 1;
       });
@@ -342,13 +374,14 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
           throw py::value_error(
               "Cannot specify both 'vfs' and 'include'/'assets'.");
         }
-        if (vfs) {
+        mjVFS* vfs_ptr = GetOpenVfs(vfs);
+        if (vfs_ptr) {
           raw::MjSpec* spec;
           {
             py::gil_scoped_release no_gil;
             char error[1024];
             spec = InterceptMjErrors(mj_parse)(
-                filename.c_str(), nullptr, vfs->get(), error, sizeof(error));
+                filename.c_str(), nullptr, vfs_ptr, error, sizeof(error));
             if (!spec) {
               throw py::value_error(error);
             }
@@ -404,12 +437,13 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
           throw py::value_error(
               "Cannot specify both 'vfs' and 'include'/'assets'.");
         }
-        if (vfs) {
+        mjVFS* vfs_ptr = GetOpenVfs(vfs);
+        if (vfs_ptr) {
           raw::MjSpec* spec;
           {
             py::gil_scoped_release no_gil;
             char error[1024];
-            spec = InterceptMjErrors(mj_parseXMLString)(xml.c_str(), vfs->get(),
+            spec = InterceptMjErrors(mj_parseXMLString)(xml.c_str(), vfs_ptr,
                                                         error, sizeof(error));
             if (!spec) {
               throw py::value_error(error);
@@ -465,11 +499,27 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         include or assets.
   )mydelimiter",
       py::return_value_policy::move);
-  mjSpec.def("recompile", [mjmodel_mjdata_from_spec_ptr](
-                              const MjSpec& self, py::object m, py::object d) {
-    return mjmodel_mjdata_from_spec_ptr(reinterpret_cast<uintptr_t>(self.ptr),
-                                        m, d);
-  });
+  mjSpec.def(
+      "recompile",
+      [mjmodel_mjdata_from_spec_ptr](MjSpec& self, py::object m, py::object d,
+                                     std::optional<MjVfs*> vfs) {
+        mjVFS* user_vfs = GetOpenVfs(vfs);
+        std::optional<mjVFS> local_vfs;
+        mjVFS* vfs_ptr = self.AssetsVfs(user_vfs, local_vfs);
+        struct LocalVfsGuard {
+          mjVFS* vfs;
+          bool active;
+          ~LocalVfsGuard() {
+            if (active) {
+              mj_deleteVFS(vfs);
+            }
+          }
+        } guard{vfs_ptr, local_vfs.has_value()};
+        return mjmodel_mjdata_from_spec_ptr(
+            reinterpret_cast<uintptr_t>(self.ptr), m, d,
+            reinterpret_cast<uintptr_t>(vfs_ptr));
+      },
+      py::arg("m"), py::arg("d"), py::arg("vfs") = py::none());
   mjSpec.def("copy", [](const MjSpec& self) -> MjSpec { return MjSpec(self); });
   mjSpec.def_property_readonly("_address", [](const MjSpec& self) {
     return reinterpret_cast<uintptr_t>(self.ptr);
@@ -504,7 +554,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       "compile",
       [mjmodel_from_raw_ptr](MjSpec& self,
                              std::optional<MjVfs*> vfs) -> py::object {
-        mjVFS* vfs_ptr = vfs.has_value() ? (*vfs)->get() : nullptr;
+        mjVFS* vfs_ptr = GetOpenVfs(vfs);
         return mjmodel_from_raw_ptr(
             reinterpret_cast<uintptr_t>(self.Compile(vfs_ptr)));
       },
@@ -512,7 +562,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjSpec.def(
       "fuse_static",
       [](MjSpec& self, std::optional<MjVfs*> vfs) {
-        return self.FuseStatic(vfs.has_value() ? (*vfs)->get() : nullptr);
+        return self.FuseStatic(GetOpenVfs(vfs));
       },
       py::arg("vfs") = py::none(),
       R"mydelimiter(
@@ -530,7 +580,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjSpec.def(
       "discard_visual",
       [](MjSpec& self, std::optional<MjVfs*> vfs) {
-        return self.DiscardVisual(vfs.has_value() ? (*vfs)->get() : nullptr);
+        return self.DiscardVisual(GetOpenVfs(vfs));
       },
       py::arg("vfs") = py::none(),
       R"mydelimiter(
@@ -562,7 +612,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjSpec.def(
       "adopt_inertial",
       [](MjSpec& self, raw::MjsBody* body, std::optional<MjVfs*> vfs) {
-        self.AdoptInertial(body, vfs.has_value() ? (*vfs)->get() : nullptr);
+        self.AdoptInertial(body, GetOpenVfs(vfs));
       },
       py::arg("body"), py::arg("vfs") = py::none(),
       R"mydelimiter(
@@ -714,7 +764,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         }
         const char* p = prefix.has_value() ? prefix.value().c_str() : "/";
         const char* s = suffix.has_value() ? suffix.value().c_str() : "";
-        raw::MjsElement* attached_frame = nullptr;
+        raw::MjsElement* parent_elem = nullptr;
         if (frame.has_value()) {
           raw::MjsFrame* frame_ptr = nullptr;
           try {
@@ -730,11 +780,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
             throw pybind11::value_error(
                 "Frame spec does not match parent spec.");
           }
-          attached_frame =
-              mjs_attach(frame_ptr->element, child.ptr->element, p, s);
-          if (!attached_frame) {
-            throw pybind11::value_error(mjs_getError(self.ptr));
-          }
+          parent_elem = frame_ptr->element;
         }
         if (site.has_value()) {
           raw::MjsSite* site_ptr = nullptr;
@@ -751,24 +797,32 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
             throw pybind11::value_error(
                 "Site spec does not match parent spec.");
           }
-          attached_frame =
-              mjs_attach(site_ptr->element, child.ptr->element, p, s);
-          if (!attached_frame) {
-            throw pybind11::value_error(mjs_getError(self.ptr));
-          }
+          parent_elem = site_ptr->element;
         }
         // add prefix and suffix to the assets keys
         std::string pre(p);
         std::string suf(s);
+        std::vector<std::pair<py::str, py::object>> new_assets;
+        new_assets.reserve(child.assets.size());
         for (const auto& asset : child.assets) {
-          std::string asset_name =
-              addPrefixAndSuffix(asset.first.cast<std::string>(), pre, suf);
-          if (self.assets.contains(asset_name) && !self.override_assets) {
-            throw pybind11::value_error("Asset " +
-                                        asset.first.cast<std::string>() +
+          std::string key = asset.first.cast<std::string>();
+          std::string asset_name = addPrefixAndSuffix(key, pre, suf);
+          py::str py_asset_name(asset_name);
+          if (self.assets.contains(py_asset_name) && !self.override_assets) {
+            throw pybind11::value_error("Asset " + key +
                                         " already exists in parent spec.");
           }
-          self.assets[py::str(asset_name)] = asset.second;
+          new_assets.emplace_back(
+              std::move(py_asset_name),
+              py::reinterpret_borrow<py::object>(asset.second));
+        }
+        raw::MjsElement* attached_frame =
+            mjs_attach(parent_elem, child.ptr->element, p, s);
+        if (!attached_frame) {
+          throw pybind11::value_error(mjs_getError(self.ptr));
+        }
+        for (const auto& [asset_name, asset_val] : new_assets) {
+          self.assets[asset_name] = asset_val;
         }
         raw::MjsElement* mesh = mjs_firstElement(child.ptr, mjOBJ_MESH);
         raw::MjsElement* tex = mjs_firstElement(child.ptr, mjOBJ_TEXTURE);
@@ -946,13 +1000,18 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
          std::optional<std::string> dof, std::optional<std::vector<int>> count,
          std::optional<std::vector<int>> cellcount,
          std::optional<std::vector<double>> spacing,
-         std::optional<std::vector<double>> scale, double radius, double mass,
-         double inertiabox, int equality, int rigid, int flatskin,
-         int elastic2d, std::optional<std::vector<double>> pos,
+         std::optional<std::vector<double>> scale, std::optional<double> radius,
+         double mass, double inertiabox, int equality, int rigid,
+         std::optional<int> flatskin, std::optional<int> elastic2d,
+         std::optional<std::vector<double>> pos,
          std::optional<std::vector<double>> quat,
          std::optional<std::vector<double>> origin,
          std::optional<std::string> file, std::optional<std::string> mesh,
-         MjVfs* vfs) -> raw::MjsFlex* {
+         MjVfs* vfs, raw::MjsDefault* default_) -> raw::MjsFlex* {
+        if (default_ &&
+            !DefaultBelongsToSpec(mjs_getSpec(self.element), default_)) {
+          throw pybind11::value_error("default does not belong to this spec");
+        }
         const char* type_str = type.has_value() ? type->c_str() : nullptr;
         const char* dof_str = dof.has_value() ? dof->c_str() : nullptr;
         const char* file_str = file.has_value() ? file->c_str() : nullptr;
@@ -967,7 +1026,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
           }
           file_str = mesh->c_str();
         }
-        const mjVFS* vfs_ptr = vfs ? vfs->get() : nullptr;
+        const mjVFS* vfs_ptr = GetOpenVfs(vfs);
 
         int count_arr[3] = {10, 10, 10};
         if (count.has_value()) {
@@ -1033,11 +1092,12 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         }
         const double* origin_ptr = origin.has_value() ? origin_arr : nullptr;
 
-        auto out =
-            mjs_makeFlex(&self, name.c_str(), type_str, dim, dof_str, count_ptr,
-                         cellcount_ptr, spacing_ptr, scale_ptr, radius, mass,
-                         inertiabox, equality, rigid, flatskin, elastic2d,
-                         pos_ptr, quat_ptr, origin_ptr, file_str, vfs_ptr);
+        auto out = mjs_makeFlexDefault(
+            &self, name.c_str(), type_str, dim, dof_str, count_ptr,
+            cellcount_ptr, spacing_ptr, scale_ptr, radius.value_or(-1.0), mass,
+            inertiabox, equality, rigid, flatskin.value_or(-1),
+            elastic2d.value_or(-1), pos_ptr, quat_ptr, origin_ptr, file_str,
+            vfs_ptr, default_);
         if (!out) {
           raw::MjSpec* spec = mjs_getSpec(self.element);
           throw pybind11::value_error(mjs_getError(spec));
@@ -1047,13 +1107,15 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       py::arg("name"), py::arg("type") = py::none(), py::arg("dim") = 3,
       py::arg("dof") = py::none(), py::arg("count") = py::none(),
       py::arg("cellcount") = py::none(), py::arg("spacing") = py::none(),
-      py::arg("scale") = py::none(), py::arg("radius") = 0.0,
+      py::arg("scale") = py::none(), py::arg("radius") = py::none(),
       py::arg("mass") = 1.0, py::arg("inertiabox") = 0.005,
-      py::arg("equality") = 0, py::arg("rigid") = 0, py::arg("flatskin") = 0,
-      py::arg("elastic2d") = 0, py::arg("pos") = py::none(),
-      py::arg("quat") = py::none(), py::arg("origin") = py::none(),
-      py::arg("file") = py::none(), py::arg("mesh") = py::none(),
-      py::arg("vfs") = py::none(), py::return_value_policy::reference_internal);
+      py::arg("equality") = 0, py::arg("rigid") = 0,
+      py::arg("flatskin") = py::none(), py::arg("elastic2d") = py::none(),
+      py::arg("pos") = py::none(), py::arg("quat") = py::none(),
+      py::arg("origin") = py::none(), py::arg("file") = py::none(),
+      py::arg("mesh") = py::none(), py::arg("vfs") = py::none(),
+      py::arg_v("default", nullptr),
+      py::return_value_policy::reference_internal);
   mjsBody.def(
       "find_child",
       [](raw::MjsBody& self, std::string& name) -> raw::MjsBody* {
@@ -1959,6 +2021,18 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       throw pybind11::value_error(mjs_getError(self.ptr));
     }
   });
+  mjsFlex.def_property(
+      "classname",
+      [](raw::MjsFlex& self) -> raw::MjsDefault* {
+        return mjs_getDefault(self.element);
+      },
+      [](raw::MjsFlex& self, raw::MjsDefault& default_) -> void {
+        if (!DefaultBelongsToSpec(mjs_getSpec(self.element), &default_)) {
+          throw pybind11::value_error("default does not belong to this spec");
+        }
+        mjs_setDefault(self.element, &default_);
+      },
+      py::return_value_policy::reference_internal);
 
   // ============================= MJSHFIELD ===================================
   mjSpec.def("delete", [](MjSpec& self, raw::MjsHField& obj) {
