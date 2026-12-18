@@ -590,7 +590,14 @@ typedef struct {
   const mjtNum* mat;        // world rotation (d->geom_xmat + 9*g)
   const mjtNum* aabb;       // local AABB [center(3), half-size(3)]
   mjtNum rbound;            // bounding radius
+  int options;
 } SdfGeom;
+
+static inline void auditField(const SdfGeom* sg, const mjData* d, const char* event, int n) {
+  if ((sg->options & mjSDF_AUDIT) && sg->plugin->sdf_audit) {
+    sg->plugin->sdf_audit(d, sg->id, event, n);
+  }
+}
 
 
 // surface-seeded contact candidate carrying source-surface state for local polish
@@ -662,6 +669,7 @@ static void initSdfGeom(SdfGeom* sg, const mjModel* m, const mjData* d, int g) {
     sg->plugin = NULL;
     sg->id = g;
   }
+  sg->options = sg->plugin && sg->plugin->sdf_options ? sg->plugin->sdf_options(d, sg->id) : 0;
 }
 
 
@@ -814,27 +822,21 @@ static void pushSeed(SdfSeedBuf* buf, const SdfSeed* item) {
 static int projectToSurface(const mjModel* m, const mjData* d, const SdfGeom* sg,
                             mjtNum x[3], mjtNum r_ref, mjtNum max_step, int max_it,
                             mjtNum tol_out) {
-  mjtNum phi = sdfGeomDist(m, d, sg, x);
-  if (mju_isBad(phi)) {
-    return 0;
-  }
-
   mjtNum tol = (mjtNum)(sg->plugin && sg->plugin->sdf_surface ? 1e-7 : 1e-5) * r_ref;
-  for (int it = 0; it < max_it && mju_abs(phi) > tol; it++) {
+  mjtNum phi;
+  for (int it = 0; ; it++) {
     mjtNum g[3];
-    sdfGeomGrad(g, m, d, sg, x);
-    if (!isValidVec3(g)) {
-      return 0;
-    }
+    int pair = it < max_it && (sg->options & mjSDF_PAIR) && sg->plugin->sdf_pair;
+    phi = pair ? sg->plugin->sdf_pair(g, x, tol, 1, d, sg->id) : sdfGeomDist(m, d, sg, x);
+    auditField(sg, d, "projectionDistance", 1);
+    if (mju_isBad(phi)) return 0;
+    if (it == max_it || mju_abs(phi) <= tol) break;
+    if (!pair) sdfGeomGrad(g, m, d, sg, x);
+    auditField(sg, d, "projectionGradient", 1);
+    if (!isValidVec3(g)) return 0;
     mjtNum g2 = mju_dot3(g, g);
-    if (g2 < (mjtNum)1e-12) {
-      return 0;
-    }
+    if (g2 < (mjtNum)1e-12) return 0;
     mji_addToScl3(x, g, -mju_clip(phi / g2, -max_step, max_step));
-    phi = sdfGeomDist(m, d, sg, x);
-    if (mju_isBad(phi)) {
-      return 0;
-    }
   }
   return mju_abs(phi) <= tol_out;
 }
@@ -847,7 +849,7 @@ static int meshClosestSignedPoint(const mjModel* m, int meshid, const mjtNum p[3
 
 
 // evaluate signed distance and unit outward gradient of target geom (SDF, primitive, or mesh)
-static int queryTargetDistGrad(const mjModel* m, const mjData* d, const SdfGeom* dst,
+static int queryTargetDistGrad(const mjtNum* known, const mjModel* m, const mjData* d, const SdfGeom* dst,
                                const mjtNum p_dst[3], mjtNum max_dist, mjtNum r_ref,
                                mjtNum* dist_out, mjtNum g_out[3]) {
   if (useMeshBvhTarget(m, dst)) {
@@ -864,11 +866,15 @@ static int queryTargetDistGrad(const mjModel* m, const mjData* d, const SdfGeom*
     return 1;
   }
 
-  mjtNum dist = sdfGeomDist(m, d, dst, p_dst);
+  int pair = !known && (dst->options & mjSDF_PAIR) && dst->plugin->sdf_pair;
+  mjtNum dist = known ? *known : pair ? dst->plugin->sdf_pair(g_out, p_dst, max_dist, 0, d, dst->id)
+                                      : sdfGeomDist(m, d, dst, p_dst);
+  auditField(dst, d, known ? "forwarded" : "targetDistance", 1);
   if (mju_isBad(dist) || dist > max_dist) {
     return 0;
   }
-  sdfGeomGrad(g_out, m, d, dst, p_dst);
+  if (!pair) sdfGeomGrad(g_out, m, d, dst, p_dst);
+  auditField(dst, d, "targetGradient", 1);
   if (!isValidVec3(g_out) || mju_normalize3(g_out) < mjMINVAL) {
     return 0;
   }
@@ -900,7 +906,7 @@ static void setSeedContact(SdfSeed* sc, const SdfGeom* dst, const mjtNum p_dst[3
 
 
 // evaluate a surface seed (x_src, n_src) on src against dst target and push if within margin+pad
-static void evalSeedAgainstTarget(const mjModel* m, const mjData* d,
+static void evalSeedAgainstTarget(const mjtNum* known, const mjModel* m, const mjData* d,
                                   const SdfGeom* src, const SdfGeom* dst, const BoxCull* cull,
                                   const mjtNum x_src_in[3], const mjtNum n_src_in[3],
                                   mjtNum h_local, mjtNum r_ref, mjtNum margin, int n_polish,
@@ -925,7 +931,7 @@ static void evalSeedAgainstTarget(const mjModel* m, const mjData* d,
   int is_bvh_dst = useMeshBvhTarget(m, dst);
   mjtNum max_dist = is_bvh_dst ? mju_max(mju_max(0, qm), (mjtNum)0.25 * r_ref) : qm;
   mjtNum dist, g_dst[3];
-  if (!queryTargetDistGrad(m, d, dst, p_dst, max_dist, r_ref, &dist, g_dst) || !(dist < qm)) {
+  if (!queryTargetDistGrad(known, m, d, dst, p_dst, max_dist, r_ref, &dist, g_dst) || !(dist < qm)) {
     return;
   }
 
@@ -945,7 +951,7 @@ static void evalSeedAgainstTarget(const mjModel* m, const mjData* d,
       if (isValidVec3(gs) && mju_normalize3(gs) >= mjMINVAL) mju_copy3(n_src, gs);
       mji_mulMatVec3(p_dst, cull->rot, x_src);
       mju_addTo3(p_dst, cull->trans);
-      if (!queryTargetDistGrad(m, d, dst, p_dst, max_dist, r_ref, &dist, g_dst) || !(dist < qm)) {
+      if (!queryTargetDistGrad(NULL, m, d, dst, p_dst, max_dist, r_ref, &dist, g_dst) || !(dist < qm)) {
         return;
       }
     }
@@ -1042,7 +1048,7 @@ static void seedPrimitiveAgainstSdf(const mjModel* m, const mjData* d,
       mjtNum n[3] = {dir[0] / mju_max(rx, mjMINVAL), dir[1] / mju_max(ry, mjMINVAL),
                      dir[2] / mju_max(rz, mjMINVAL)};
       mju_normalize3(n);
-      evalSeedAgainstTarget(m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
+      evalSeedAgainstTarget(NULL, m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
                             is_side2, buf);
     }
     break;
@@ -1061,7 +1067,7 @@ static void seedPrimitiveAgainstSdf(const mjModel* m, const mjData* d,
             x[axis] = sgn * sz[axis];
             x[a1] = (-1 + 2 * (mjtNum)i / (ng - 1)) * sz[a1];
             x[a2] = (-1 + 2 * (mjtNum)j / (ng - 1)) * sz[a2];
-            evalSeedAgainstTarget(m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
+            evalSeedAgainstTarget(NULL, m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
                                   is_side2, buf);
           }
         }
@@ -1081,7 +1087,7 @@ static void seedPrimitiveAgainstSdf(const mjModel* m, const mjData* d,
         mjtNum th = 2 * pi * k / nring;
         mjtNum n[3] = {mju_cos(th), mju_sin(th), 0};
         mjtNum x[3] = {r * n[0], r * n[1], z};
-        evalSeedAgainstTarget(m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
+        evalSeedAgainstTarget(NULL, m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
                               is_side2, buf);
       }
     }
@@ -1089,7 +1095,7 @@ static void seedPrimitiveAgainstSdf(const mjModel* m, const mjData* d,
     for (int sgn = -1; sgn <= 1; sgn += 2) {
       mjtNum npole[3] = {0, 0, (mjtNum)sgn};
       mjtNum xpole[3] = {0, 0, sgn * (hl + (src->type == mjGEOM_CAPSULE ? r : 0))};
-      evalSeedAgainstTarget(m, d, src, dst, cull, xpole, npole, h_est, r_ref, margin, n_polish,
+      evalSeedAgainstTarget(NULL, m, d, src, dst, cull, xpole, npole, h_est, r_ref, margin, n_polish,
                             is_side2, buf);
       for (int k = 0; k < nring; k++) {
         mjtNum th = 2 * pi * k / nring, c = mju_cos(th), s = mju_sin(th);
@@ -1099,7 +1105,7 @@ static void seedPrimitiveAgainstSdf(const mjModel* m, const mjData* d,
         mjtNum x[3] = {src->type == mjGEOM_CAPSULE ? r * n[0] : r * c,
                        src->type == mjGEOM_CAPSULE ? r * n[1] : r * s,
                        sgn * hl + (src->type == mjGEOM_CAPSULE ? r * n[2] : 0)};
-        evalSeedAgainstTarget(m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
+        evalSeedAgainstTarget(NULL, m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
                               is_side2, buf);
       }
     }
@@ -1139,6 +1145,21 @@ static void seedFieldAgainstTarget(const mjModel* m, mjData* d, const SdfGeom* s
         // At intermediate scales reject a whole patch with a single
         // normalized target bound. Always descend inside the target.
         int descendants = c->skip - i;
+        if (bulk && (dst->options & mjSDF_TRAVERSE) && dst->plugin->sdf_lower &&
+            descendants >= 64 && descendants < 160) {
+          mjtNum center[3], lower;
+          mji_mulMatVec3(center, cull->rot, c->box);
+          mju_addTo3(center, cull->trans);
+          if (!dst->plugin->sdf_lower(&lower, center, c->box+3, cull->rot, guard, d, dst->id)) {
+            auditField(dst, d, "unknown", 1);
+          } else if (lower > pad) {
+            auditField(dst, d, "separated", 1);
+            i = c->skip;
+            continue;
+          } else {
+            auditField(dst, d, "overlapPossible", 1);
+          }
+        }
         if (bulk && descendants >= 24 && descendants < 64) {
           mjtNum center[3];
           mji_mulMatVec3(center, cull->rot, c->box);
@@ -1157,8 +1178,14 @@ static void seedFieldAgainstTarget(const mjModel* m, mjData* d, const SdfGeom* s
     for (int j=0; j<n; ++j) {
       const mjpSurfaceCell* c = leaf[j];
       mjtNum h = 2*mju_max(c->box[3], mju_max(c->box[4], c->box[5]));
-      if (bulk && distances[j] > pad) continue;
-      evalSeedAgainstTarget(m, d, src, dst, cull, c->point, c->normal, h,
+      if (bulk && distances[j] > pad) {
+        auditField(dst, d, "batchRejected", 1);
+        continue;
+      }
+      if (bulk) auditField(dst, d, "batchSurvivor", 1);
+      // Same binding, source witness and identical ordered transform.
+      const mjtNum* value = bulk && (dst->options & mjSDF_FORWARD) ? distances+j : NULL;
+      evalSeedAgainstTarget(value, m, d, src, dst, cull, c->point, c->normal, h,
                             r_ref, margin, n_polish, side, buf);
     }
   }
@@ -1225,7 +1252,7 @@ static void seedGeomAgainstTarget(const mjModel* m, mjData* d,
         }
         if (best_v >= 0) {
           int nbefore = buf->count;
-          evalSeedAgainstTarget(m, d, src, dst, &cull, pts[best_v], fn, 0, r_ref, margin, 0,
+          evalSeedAgainstTarget(NULL, m, d, src, dst, &cull, pts[best_v], fn, 0, r_ref, margin, 0,
                                 is_side2, buf);
           if (bvh_active && buf->count > nbefore) bvh_active[u] = true;
         }
@@ -1279,7 +1306,7 @@ static void seedGeomAgainstTarget(const mjModel* m, mjData* d,
         mjtNum x_src[3], n_src[3];
         if (cmin <= 0 && cmax >= 0 && octNodeZeroSample(x_src, n_src, box, cf)) {
           mjtNum h_node = 2 * mju_max(box[3], mju_max(box[4], box[5]));
-          evalSeedAgainstTarget(m, d, src, dst, &cull, x_src, n_src, h_node, r_ref, margin,
+          evalSeedAgainstTarget(NULL, m, d, src, dst, &cull, x_src, n_src, h_node, r_ref, margin,
                                 n_polish, is_side2, buf);
         }
         continue;
@@ -1323,7 +1350,7 @@ static void seedGeomAgainstTarget(const mjModel* m, mjData* d,
         mjtNum x_src[3], n_src[3];
         if (bvhSubtreeSample(x_src, n_src, m, src->meshid, u)) {
           mjtNum h_eff = mju_max(2*max_h, (mjtNum)0.5 * h_target);
-          evalSeedAgainstTarget(m, d, src, dst, &cull, x_src, n_src, h_eff, r_ref, margin,
+          evalSeedAgainstTarget(NULL, m, d, src, dst, &cull, x_src, n_src, h_eff, r_ref, margin,
                                 n_polish, is_side2, buf);
         }
         continue;
@@ -1376,7 +1403,7 @@ static void polishSeed(const mjModel* m, const mjData* d,
   mju_addTo3(x_dst, cull.trans);
 
   mjtNum dist, g_dst[3];
-  if (!queryTargetDistGrad(m, d, dst, x_dst, max_dist, r_ref, &dist, g_dst)) {
+  if (!queryTargetDistGrad(NULL, m, d, dst, x_dst, max_dist, r_ref, &dist, g_dst)) {
     return;
   }
 
@@ -1425,7 +1452,7 @@ static void polishSeed(const mjModel* m, const mjData* d,
 
       mji_mulMatVec3(xdc, cull.rot, xc);
       mju_addTo3(xdc, cull.trans);
-      if (!queryTargetDistGrad(m, d, dst, xdc, max_dist, r_ref, &dc, gdc) ||
+      if (!queryTargetDistGrad(NULL, m, d, dst, xdc, max_dist, r_ref, &dc, gdc) ||
           !(dc < dist - kPolishImproveEps * r_ref)) {
         continue;
       }
@@ -1877,7 +1904,7 @@ static void reuseSurface(const mjModel* m, mjData* d, const SdfGeom* src,
     mjtNum normal[3];
     sdfGeomGrad(normal,m,d,src,p);
     if (!isValidVec3(normal) || mju_normalize3(normal) < mjMINVAL) continue;
-    evalSeedAgainstTarget(m,d,src,dst,&cull,p,normal,mju_abs(p[3]),r_ref,margin,polish,side,buf);
+    evalSeedAgainstTarget(NULL, m,d,src,dst,&cull,p,normal,mju_abs(p[3]),r_ref,margin,polish,side,buf);
   }
 }
 
@@ -1943,6 +1970,7 @@ static int collideSdfPair(const mjModel* m, mjData* d, mjPreContact* con,
   seedGeomAgainstTarget(m, d, &sg2, &sg1, r_ref, margin, n_polish, 1, &buf2);
   reuseSurface(m,d,&sg2,&sg1,r_ref,margin,n_polish,1,prev,&buf2);
   int nraw = buf1.count + buf2.count;
+  auditField(&sg1, d, "rawCandidates", nraw);
 
   int ncon = 0;
   const SdfSeed* retained = raw;

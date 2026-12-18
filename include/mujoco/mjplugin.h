@@ -200,7 +200,27 @@ typedef struct mjpPlugin_ {
   // skip is the exclusive end of this subtree. A leaf with no valid sample
   // is unresolved at the sampling limit. Only sampled leaves yield seeds.
   const struct mjpSurfaceCell_* (*sdf_surface)(const mjData* d, int instance, int* count);
+  // Optional search controls for pure field providers, fixed for the binding.
+  int (*sdf_options)(const mjData* d, int instance);
+  // Return distance. Write raw gradient iff !mju_isBad(distance) and
+  // (projection ? abs(distance)>threshold : distance<=threshold).
+  mjtNum (*sdf_pair)(mjtNum grad[3], const mjtNum point[3], mjtNum threshold,
+                     int projection, const mjData* d, int instance);
+  // Lower bound on the oriented box: center + rotation * [-half,half].
+  // Return 0 when unknown. Allow for evaluation and transformation error.
+  int (*sdf_lower)(mjtNum* lower, const mjtNum center[3], const mjtNum half[3],
+                   const mjtNum rotation[9], mjtNum guard, const mjData* d, int instance);
+  void (*sdf_audit)(const mjData* d, int instance, const char* event, int count);
 } mjpPlugin;
+
+enum {
+  mjSDF_FORWARD = 1,
+  mjSDF_PAIR = 2,
+  mjSDF_PREPARE = 4,
+  mjSDF_TRAVERSE = 8,
+  mjSDF_REFINE = 16,
+  mjSDF_AUDIT = 32,
+};
 
 typedef struct mjpSurfaceCell_ {
   mjtNum box[6];

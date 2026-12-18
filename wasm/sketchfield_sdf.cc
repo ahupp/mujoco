@@ -24,13 +24,20 @@ EM_JS(void, SketchfieldBatch, (int field, const double* points, int count,
   Module.sketchfieldBatch(field, HEAPF64, points / 8, count,
                          distances / 8, gradients ? gradients / 8 : 0);
 });
+EM_JS(double, SketchfieldPair, (int field, double x, double y, double z,
+                               double threshold, int projection, double* out), {
+  return Module.sketchfieldPair(field, x, y, z, threshold, projection, out);
+});
+EM_JS(void, SketchfieldAudit, (int field, const char* event, int n), {
+  Module.sketchfieldAudit(field, UTF8ToString(event), n);
+});
 namespace {
 // Two generations of seeds permit repeated forward calls at one simulation
 // time without feeding their own results back into the search. At most eight
 // geom pairs per instance. Additional pairs always use fresh discovery.
 constexpr int kCacheValues = 2 * (16 + 4 * mjMAXFIELDSUPPORT);
 struct Field {
-  int id, resolution;
+  int id, resolution, options;
   mjtNum box[6];
   std::shared_ptr<const mujoco::plugin::sdf::FieldSurface> surface;
 };
@@ -38,7 +45,7 @@ Field& Get(const mjData* d, int i) {
   return *reinterpret_cast<Field*>(d->plugin_data[i]);
 }
 int CacheSlots(const mjModel* m) { return m->ngeom < 8 ? m->ngeom : 8; }
-const char* attributes[] = {"field", "cx", "cy", "cz", "hx", "hy", "hz", "resolution"};
+const char* attributes[] = {"field", "cx", "cy", "cz", "hx", "hy", "hz", "resolution", "options"};
 void ParseAttributes(mjtNum* out, const char** names, const char** values) {
   for (int i = 0; i < 8; ++i) {
     out[i] = NAN;
@@ -51,12 +58,35 @@ void ParseAttributes(mjtNum* out, const char** names, const char** values) {
     }
   }
 }
+// Cover a box by two balls after splitting its longest axis. This uses
+// the same two-sided normalized field contract as center exclusion. Rotation
+// preserves the radius, avoiding inflation to a target-aligned AABB.
+bool Range(const Field& f, const mjtNum* center, const mjtNum* half,
+           const mjtNum* rotation, mjtNum guard, mjtNum& lo, mjtNum& hi) {
+  int axis = half[1] > half[0] ? 1 : 0;
+  if (half[2] > half[axis]) axis = 2;
+  mjtNum h[3], points[6], values[2];
+  mju_copy3(h, half);
+  h[axis] *= 0.5;
+  for (int k=0; k<3; ++k) {
+    mjtNum offset = h[axis] * (rotation ? rotation[3*k+axis] : (axis == k));
+    points[k] = center[k] - offset;
+    points[k+3] = center[k] + offset;
+  }
+  SketchfieldBatch(f.id, points, 2, values, nullptr);
+  if (mju_isBad(values[0]) || mju_isBad(values[1])) return false;
+  mjtNum radius = mju_norm3(h) + guard;
+  lo = std::min(values[0], values[1]) - radius;
+  hi = std::max(values[0], values[1]) + radius;
+  return true;
+}
+
 void Register() {
   mjpPlugin p;
   mjp_defaultPlugin(&p);
   p.name = "sketchfield.sdf";
   p.capabilityflags = mjPLUGIN_SDF;
-  p.nattribute = 8;
+  p.nattribute = 9;
   p.attributes = attributes;
   p.nstate = +[](const mjModel* m, int) {
     return CacheSlots(m) * (2 + kCacheValues);
@@ -68,8 +98,11 @@ void Register() {
     if (end == value || *end || !std::isfinite(field) || field < 0 || field > 2147483646 || field != std::floor(field)) return -1;
     long resolution = std::strtol(mj_getPluginConfig(m, i, "resolution"), &end, 10);
     if (*end || resolution < 4 || resolution > 64) return -1;
+    const char* config = mj_getPluginConfig(m, i, "options");
+    long options = config && *config ? std::strtol(config, &end, 10) : 0;
+    if (*end || options < 0 || options > 63) return -1;
     d->plugin_data[i] = reinterpret_cast<uintptr_t>(
-        new Field{static_cast<int>(field), static_cast<int>(resolution), {}, nullptr});
+        new Field{static_cast<int>(field), static_cast<int>(resolution), static_cast<int>(options), {}, nullptr});
     for (int k=0; k<6; ++k) {
       Get(d, i).box[k] = std::strtod(mj_getPluginConfig(m, i, attributes[k+1]), nullptr);
     }
@@ -99,6 +132,18 @@ void Register() {
                     int count, const mjData* d, int i) {
     SketchfieldBatch(Get(d, i).id, points, count, distances, gradients);
   };
+  p.sdf_options = +[](const mjData* d, int i) { return Get(d, i).options; };
+  p.sdf_pair = +[](mjtNum* g, const mjtNum* x, mjtNum t, int projection, const mjData* d, int i) {
+    return SketchfieldPair(Get(d, i).id, x[0], x[1], x[2], t, projection, g);
+  };
+  p.sdf_audit = +[](const mjData* d, int i, const char* name, int n) {
+    SketchfieldAudit(Get(d, i).id, name, n);
+  };
+  p.sdf_lower = +[](mjtNum* lo, const mjtNum* center, const mjtNum* half,
+                    const mjtNum* rotation, mjtNum guard, const mjData* d, int i) -> int {
+    mjtNum hi;
+    return Range(Get(d, i), center, half, rotation, guard, *lo, hi);
+  };
   p.sdf_surface = +[](const mjData* d, int i, int* count) {
     Field& f = Get(d, i);
     if (!f.surface) {
@@ -106,7 +151,26 @@ void Register() {
       surface->Build(f.box, f.resolution, [&](mjtNum* distances, mjtNum* gradients,
                                              const mjtNum* points, int n) {
         SketchfieldBatch(f.id, points, n, distances, gradients);
-      });
+        if (f.options & mjSDF_AUDIT) {
+          SketchfieldAudit(f.id, gradients ? "preparePair" : "prepareDistance", n);
+        }
+      }, [&](const mjtNum* box, mjtNum guard) {
+        if (!(f.options & mjSDF_PREPARE)) return false;
+        mjtNum lo, hi;
+        bool known = Range(f, box, box+3, nullptr, guard, lo, hi);
+        bool discard = known && (lo > 0 || hi < 0);
+        if (f.options & mjSDF_AUDIT) {
+          SketchfieldAudit(f.id, !known ? "prepareUnknown" : discard ? "empty" : "possible", 1);
+        }
+        return discard;
+      }, f.options & mjSDF_REFINE);
+      if (f.options & mjSDF_AUDIT) {
+        int n, unresolved = 0;
+        const auto* cells = surface->Cells(&n);
+        for (int j = 0; j < n; ++j) unresolved += cells[j].skip == j+1 && !cells[j].sampled;
+        SketchfieldAudit(f.id, "unresolved", unresolved);
+        SketchfieldAudit(f.id, "surfaceBytes", n*sizeof(mjpSurfaceCell));
+      }
       f.surface = std::move(surface);
     }
     return f.surface->Cells(count);

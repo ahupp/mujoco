@@ -14,8 +14,9 @@ namespace mujoco::plugin::sdf {
 // including inside the solid. No triangle connectivity or interpolated field.
 class FieldSurface {
  public:
-  template<class Query>
-  void Build(const mjtNum bounds[6], int resolution, Query query) {
+  template<class Query, class Excludes>
+  void Build(const mjtNum bounds[6], int resolution, Query query, Excludes excludes,
+             bool refine) {
     cells_.clear();
     // Each node covers a box of grid cells. Split on integer boundaries so
     // resolution changes are gradual and thin axes do not inflate the work.
@@ -45,6 +46,7 @@ class FieldSurface {
       mjtNum phi;
       query(&phi, nullptr, cell.box, 1);
       if (std::abs(phi) > mju_norm3(cell.box+3) + guard) return;
+      if (excludes(cell.box, guard)) return;
       int idx = cells_.size();
       cells_.push_back(cell);
       if (axis < 0) {
@@ -68,35 +70,54 @@ class FieldSurface {
     // Refinement depends only on the local field. Compute it once, even if
     // many bodies later overlap this surface. A failed projection leaves
     // an unresolved region, never a synthetic contact or a separation proof.
-    std::vector<mjpSurfaceCell> tree;
-    tree.reserve(cells_.size());
-    std::vector<int> remap(cells_.size()+1);
-    leaves.clear();
-    for (int i=0; i<int(cells_.size()); ++i) {
-      const auto& cell = cells_[i];
-      remap[i] = tree.size();
-      tree.push_back(cell);
-      if (cell.sampled || cell.skip != i+1) continue;
-      for (int child=0; child<8; ++child) {
-        mjpSurfaceCell sub = {};
-        for (int k=0; k<3; ++k) {
-          sub.box[k+3] = cell.box[k+3]/2;
-          sub.box[k] = cell.box[k] + ((child>>k)&1 ? 1 : -1)*sub.box[k+3];
+    // One additional pass on unresolved cells. Also check for a second
+    // wall behind a sample: an exterior point along the inward normal
+    // suggests the local surface has folded back within this cell.
+    for (int pass = 0; pass <= int(refine); ++pass) {
+      std::vector<mjpSurfaceCell> tree;
+      tree.reserve(cells_.size());
+      std::vector<int> remap(cells_.size()+1);
+      leaves.clear();
+      for (int i=0; i<int(cells_.size()); ++i) {
+        const auto& cell = cells_[i];
+        remap[i] = tree.size();
+        tree.push_back(cell);
+        if (cell.skip != i+1) continue;
+        if (cell.sampled) {
+          if (!refine || pass) continue;
+          mjtNum probe[3], phi;
+          for (int k=0; k<3; ++k) {
+            probe[k] = std::clamp(cell.point[k] - cell.normal[k]*mju_norm3(cell.box+3),
+                                  cell.box[k]-cell.box[k+3], cell.box[k]+cell.box[k+3]);
+          }
+          query(&phi, nullptr, probe, 1);
+          if (phi <= guard) continue;
+          // Preserve the original witness in its own leaf.
+          tree.push_back(cell);
+          tree.back().skip = tree.size();
         }
-        mjtNum phi;
-        query(&phi, nullptr, sub.box, 1);
-        if (std::abs(phi) > mju_norm3(sub.box+3) + guard) continue;
-        leaves.push_back(tree.size());
-        sub.skip = tree.size()+1;
-        tree.push_back(sub);
+        for (int child=0; child<8; ++child) {
+          mjpSurfaceCell sub = {};
+          for (int k=0; k<3; ++k) {
+            sub.box[k+3] = cell.box[k+3]/2;
+            sub.box[k] = cell.box[k] + ((child>>k)&1 ? 1 : -1)*sub.box[k+3];
+          }
+          mjtNum phi;
+          query(&phi, nullptr, sub.box, 1);
+          if (std::abs(phi) > mju_norm3(sub.box+3) + guard) continue;
+          if (excludes(sub.box, guard)) continue;
+          leaves.push_back(tree.size());
+          sub.skip = tree.size()+1;
+          tree.push_back(sub);
+        }
       }
+      remap.back() = tree.size();
+      for (int i=0; i<int(cells_.size()); ++i) {
+        tree[remap[i]].skip = remap[cells_[i].skip];
+      }
+      cells_.swap(tree);
+      Project(cells_, leaves, guard, query);
     }
-    remap.back() = tree.size();
-    for (int i=0; i<int(cells_.size()); ++i) {
-      tree[remap[i]].skip = remap[cells_[i].skip];
-    }
-    cells_.swap(tree);
-    Project(cells_, leaves, guard, query);
   }
 
   const mjpSurfaceCell* Cells(int* n) const {
